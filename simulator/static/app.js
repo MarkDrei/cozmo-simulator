@@ -1,0 +1,537 @@
+"use strict";
+
+// Robot geometry in mm (pycozmo/robot.py).
+const MIN_HEAD = -25, MAX_HEAD = 44.5, MIN_LIFT = 32, MAX_LIFT = 92;
+const LIFT_ARM = 66, LIFT_PIVOT_H = 45, TRACK_WIDTH = 45;
+const FACE_COLOR = "#3ccdff";
+
+const $ = (id) => document.getElementById(id);
+
+const app = {
+  catalog: null,
+  tab: "clips",
+  selected: null,       // {kind, id}
+  timeline: null,       // {name, fps, duration_ms, faces: [Uint8Array], frames, cues, audio}
+  playing: false,
+  t: 0,
+  idleFace: null,
+  live: { face: null, head: 0, lift: MIN_LIFT, lights: Array(5).fill("#000000"), wheels: [0, 0] },
+  manual: { head: 0, lift: MIN_LIFT, lights: "#000000", drive: new Set() },
+  pose: { x: 0, y: 0, theta: Math.PI / 2, trail: [] },
+  audio: { ctx: null, cache: new Map(), sources: [], session: 0 },
+};
+
+// ---------- Data ----------
+
+async function getJSON(url) {
+  const res = await fetch(url);
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.error || `${res.status} ${res.statusText}`);
+  return body;
+}
+
+function decodeTimeline(tl) {
+  tl.faces = tl.faces.map((b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
+  return tl;
+}
+
+// ---------- Lists ----------
+
+function fmtS(ms) { return (ms / 1000).toFixed(2) + " s"; }
+
+function renderList() {
+  const list = $("list");
+  const q = $("search").value.trim().toLowerCase();
+  const match = (s) => !q || s.toLowerCase().includes(q);
+  list.innerHTML = "";
+  $("control").hidden = app.tab !== "control";
+  list.hidden = app.tab === "control";
+  $("search-wrap").hidden = app.tab === "control";
+  if (!app.catalog || app.tab === "control") return;
+
+  const add = (kind, id, label, detail, desc) => {
+    const el = document.createElement("div");
+    el.className = "item" + (app.selected && app.selected.kind === kind && app.selected.id === id ? " active" : "");
+    el.innerHTML = `<span class="n"></span><span class="d"></span>`;
+    el.querySelector(".n").textContent = label;
+    el.querySelector(".d").textContent = detail || "";
+    el.title = label;
+    el.onclick = () => { audioCtx(); select(kind, id); };
+    list.appendChild(el);
+    if (desc) {
+      const d = document.createElement("div");
+      d.className = "desc";
+      d.textContent = desc;
+      list.appendChild(d);
+    }
+  };
+  const header = (text) => {
+    const el = document.createElement("div");
+    el.className = "cat";
+    el.textContent = text;
+    list.appendChild(el);
+  };
+
+  let count = 0;
+  if (app.tab === "clips") {
+    const byCat = new Map();
+    for (const c of app.catalog.clips) {
+      if (!match(c.name)) continue;
+      if (!byCat.has(c.category)) byCat.set(c.category, []);
+      byCat.get(c.category).push(c);
+    }
+    for (const cat of [...byCat.keys()].sort()) {
+      header(`${cat} (${byCat.get(cat).length})`);
+      for (const c of byCat.get(cat)) {
+        add("clip", c.name, c.name.replace(/^anim_/, ""), (c.has_audio ? "♪ " : "") + fmtS(c.duration_ms));
+        count++;
+      }
+    }
+  } else if (app.tab === "groups") {
+    for (const g of app.catalog.groups) {
+      if (!match(g.name) && !g.members.some(match)) continue;
+      add("group", g.name, g.name, `${g.members.length} Clips`);
+      count++;
+    }
+  } else if (app.tab === "expressions") {
+    for (const name of ["Neutral", ...app.catalog.expressions]) {
+      if (!match(name)) continue;
+      add("expression", name, name, "");
+      count++;
+    }
+  } else if (app.tab === "sequences") {
+    for (const s of app.catalog.sequences) {
+      if (!match(s.title) && !match(s.id)) continue;
+      add("sequence", s.id, s.title, "", s.description);
+      count++;
+    }
+  }
+  if (!count) list.innerHTML = `<div class="empty">Keine Treffer.</div>`;
+}
+
+const isMobile = () => window.matchMedia("(max-width: 900px)").matches;
+
+async function select(kind, id, fromUser = true) {
+  app.selected = { kind, id };
+  if (fromUser && isMobile()) window.scrollTo({ top: 0, behavior: "smooth" });
+  location.hash = `${kind}/${encodeURIComponent(id)}`;
+  renderList();
+  $("title").textContent = id;
+  $("meta").textContent = "lädt …";
+  try {
+    const tl = decodeTimeline(await getJSON(`/api/${kind}/${encodeURIComponent(id)}`));
+    app.timeline = tl;
+    let meta = `${fmtS(tl.duration_ms)} · ${tl.frames.length} Frames`;
+    if (kind === "group") {
+      meta = `zufällig gewählt: ${tl.name} · ` + meta;
+    } else if (kind === "clip") {
+      const c = app.catalog.clips.find((x) => x.name === id);
+      if (c) meta = `${c.file} · ` + meta + (c.has_audio ? (app.catalog.audio ? " · mit Ton" : " · Ton nicht verfügbar") : "");
+    } else if (kind === "sequence") {
+      const s = app.catalog.sequences.find((x) => x.id === id);
+      if (s) $("title").textContent = s.title;
+    }
+    $("meta").textContent = meta;
+    $("scrub").max = Math.max(1, tl.duration_ms);
+    app.t = 0;
+    if (kind !== "group" && kind !== "sequence") resetPoseIfFar();
+    play();
+  } catch (e) {
+    $("meta").textContent = "Fehler: " + e.message;
+  }
+}
+
+// ---------- Playback ----------
+
+function frameAt(t) {
+  const tl = app.timeline;
+  if (!tl || !tl.frames.length) return null;
+  const i = Math.min(tl.frames.length - 1, Math.max(0, Math.floor(t * tl.fps / 1000)));
+  return tl.frames[i];
+}
+
+function applyFrame(f) {
+  const [face, head, lift, lights, lw, rw] = f;
+  app.live.face = app.timeline.faces[face];
+  app.live.head = head;
+  app.live.lift = lift;
+  app.live.lights = lights;
+  app.live.wheels = [lw, rw];
+}
+
+function play() {
+  if (!app.timeline) return;
+  if (app.t >= app.timeline.duration_ms) app.t = 0;
+  app.playing = true;
+  $("play").textContent = "⏸";
+  scheduleAudio();
+}
+
+function pause() {
+  app.playing = false;
+  $("play").textContent = "▶";
+  stopAudio();
+  app.live.wheels = [0, 0];
+  // Manual control continues from where the animation left the robot.
+  app.manual.head = app.live.head;
+  app.manual.lift = app.live.lift;
+  syncControls();
+}
+
+function seek(t) {
+  app.t = Math.max(0, Math.min(t, app.timeline ? app.timeline.duration_ms : 0));
+  const f = frameAt(app.t);
+  if (f) applyFrame(f);
+  if (app.playing) scheduleAudio();
+}
+
+function currentCaption() {
+  const tl = app.timeline;
+  if (!tl || !tl.cues.length) return "";
+  let text = "";
+  for (const [t, c] of tl.cues) { if (t <= app.t) text = c; else break; }
+  return text;
+}
+
+// ---------- Audio ----------
+
+function audioCtx() {
+  if (!app.audio.ctx) app.audio.ctx = new (window.AudioContext || window.webkitAudioContext)();
+  if (app.audio.ctx.state === "suspended") app.audio.ctx.resume();
+  return app.audio.ctx;
+}
+
+function stopAudio() {
+  app.audio.session++;
+  for (const s of app.audio.sources) { try { s.stop(); } catch (e) { /* already stopped */ } }
+  app.audio.sources = [];
+}
+
+function loadBuffer(name) {
+  if (!app.audio.cache.has(name)) {
+    const p = fetch(`/api/clip/${encodeURIComponent(name)}/audio.wav`)
+      .then((r) => { if (!r.ok) throw new Error("no audio"); return r.arrayBuffer(); })
+      .then((buf) => audioCtx().decodeAudioData(buf))
+      .catch(() => null);
+    app.audio.cache.set(name, p);
+  }
+  return app.audio.cache.get(name);
+}
+
+function scheduleAudio() {
+  stopAudio();
+  const tl = app.timeline;
+  if (!tl || !$("sound").checked || !app.catalog.audio || !tl.audio.length) return;
+  const session = app.audio.session;
+  const rate = parseFloat($("rate").value);
+  const ctx = audioCtx();
+  for (const [cueT, name] of tl.audio) {
+    loadBuffer(name).then((buffer) => {
+      if (!buffer || session !== app.audio.session || !app.playing) return;
+      const now = app.t;  // timeline time when the buffer is ready
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.playbackRate.value = rate;
+      src.connect(ctx.destination);
+      if (cueT >= now) {
+        src.start(ctx.currentTime + (cueT - now) / 1000 / rate);
+      } else if ((now - cueT) / 1000 < buffer.duration) {
+        src.start(0, (now - cueT) / 1000);
+      } else {
+        return;
+      }
+      app.audio.sources.push(src);
+    });
+  }
+}
+
+// ---------- Drawing ----------
+
+const faceCanvas = document.createElement("canvas");
+faceCanvas.width = 128; faceCanvas.height = 64;
+const faceCtx = faceCanvas.getContext("2d");
+const faceImage = faceCtx.createImageData(128, 64);
+
+function drawFaceTo(ctx, face, x, y, w, h) {
+  const d = faceImage.data;
+  d.fill(0);
+  if (face) {
+    // 128x32 bitmap, MSB first, drawn on the even display rows.
+    for (let row = 0; row < 32; row++) {
+      for (let col = 0; col < 128; col++) {
+        if (face[row * 16 + (col >> 3)] & (0x80 >> (col & 7))) {
+          const o = ((row * 2) * 128 + col) * 4;
+          d[o] = 0x3c; d[o + 1] = 0xcd; d[o + 2] = 0xff; d[o + 3] = 255;
+        }
+      }
+    }
+  }
+  faceCtx.putImageData(faceImage, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(faceCanvas, x, y, w, h);
+}
+
+function drawDisplay() {
+  const c = $("display"), ctx = c.getContext("2d");
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, 0, c.width, c.height);
+  drawFaceTo(ctx, app.live.face || app.idleFace, 0, 0, c.width, c.height);
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, r);
+}
+
+function drawSide() {
+  const c = $("side"), ctx = c.getContext("2d");
+  const W = c.width, H = c.height, s = 2.6, gx = W / 2 - 10, gy = H - 40;
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = "#23262e";
+  ctx.fillRect(0, gy, W, 2);
+  ctx.save();
+  ctx.translate(gx, gy);
+  ctx.scale(s, -s);  // mm, y up, robot faces right
+
+  // Treads.
+  ctx.fillStyle = "#3a3d46";
+  roundRect(ctx, -36, 0, 72, 22, 11); ctx.fill();
+  ctx.fillStyle = "#555966";
+  for (const x of [-25, 0, 25]) { ctx.beginPath(); ctx.arc(x, 11, 8, 0, 2 * Math.PI); ctx.fill(); }
+
+  // Body.
+  ctx.fillStyle = "#d9dbe0";
+  roundRect(ctx, -38, 18, 66, 40, 8); ctx.fill();
+
+  // Backpack lights on top (back, middle, front) and the side light.
+  const L = app.live.lights;
+  const lit = (col) => col && col !== "#000000";
+  [[3, -32], [2, -22], [1, -12]].forEach(([i, x]) => {
+    ctx.fillStyle = lit(L[i]) ? L[i] : "#8d9099";
+    roundRect(ctx, x, 56, 8, 3.5, 1.5); ctx.fill();
+  });
+  ctx.fillStyle = lit(L[0]) ? L[0] : "#b5b8bf";
+  ctx.beginPath(); ctx.arc(-26, 40, 3, 0, 2 * Math.PI); ctx.fill();
+
+  // Head, pivoting near the top front of the body.
+  ctx.save();
+  ctx.translate(12, 56);
+  ctx.rotate(app.live.head * Math.PI / 180);
+  ctx.fillStyle = "#e9ebef";
+  roundRect(ctx, -24, -6, 44, 34, 6); ctx.fill();
+  ctx.fillStyle = "#050507";
+  ctx.fillRect(19, 0, 3, 24);
+  const face = app.live.face || app.idleFace;
+  if (face && face.some((b) => b)) { ctx.fillStyle = FACE_COLOR; ctx.fillRect(21, 4, 1.6, 16); }
+  ctx.restore();
+
+  // Lift arms and fork.
+  const a = Math.asin(Math.max(-1, Math.min(1, (app.live.lift - LIFT_PIVOT_H) / LIFT_ARM)));
+  const px = -22, py = LIFT_PIVOT_H, ex = px + LIFT_ARM * Math.cos(a), ey = py + LIFT_ARM * Math.sin(a);
+  ctx.strokeStyle = "#9da1ab"; ctx.lineWidth = 4; ctx.lineCap = "round";
+  ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(ex, ey); ctx.stroke();
+  ctx.fillStyle = "#9da1ab";
+  roundRect(ctx, ex - 1, ey - 12, 4, 18, 1.5); ctx.fill();
+  ctx.fillStyle = "#6e727c";
+  ctx.beginPath(); ctx.arc(px, py, 3, 0, 2 * Math.PI); ctx.fill();
+  ctx.restore();
+}
+
+function drawFloor() {
+  const c = $("floor"), ctx = c.getContext("2d");
+  const W = c.width, H = c.height, s = 1.4;
+  const p = app.pose;
+  ctx.fillStyle = "#14161b";
+  ctx.fillRect(0, 0, W, H);
+  // Camera follows the robot.
+  const toScreen = (x, y) => [W / 2 + (x - p.x) * s, H / 2 - (y - p.y) * s];
+  ctx.strokeStyle = "#22252d"; ctx.lineWidth = 1;
+  const g = 100, x0 = p.x - W / 2 / s, y0 = p.y - H / 2 / s;
+  for (let x = Math.floor(x0 / g) * g; x < x0 + W / s; x += g) {
+    const [sx] = toScreen(x, 0); ctx.beginPath(); ctx.moveTo(sx, 0); ctx.lineTo(sx, H); ctx.stroke();
+  }
+  for (let y = Math.floor(y0 / g) * g; y < y0 + H / s; y += g) {
+    const [, sy] = toScreen(0, y); ctx.beginPath(); ctx.moveTo(0, sy); ctx.lineTo(W, sy); ctx.stroke();
+  }
+  // Origin marker.
+  const [ox, oy] = toScreen(0, 0);
+  ctx.strokeStyle = "#3a3e48"; ctx.beginPath(); ctx.arc(ox, oy, 6, 0, 2 * Math.PI); ctx.stroke();
+  // Trail.
+  if (p.trail.length > 1) {
+    ctx.strokeStyle = "rgba(60,205,255,0.35)"; ctx.lineWidth = 2; ctx.beginPath();
+    p.trail.forEach(([x, y], i) => { const [sx, sy] = toScreen(x, y); i ? ctx.lineTo(sx, sy) : ctx.moveTo(sx, sy); });
+    ctx.stroke();
+  }
+  // Robot.
+  ctx.save();
+  ctx.translate(W / 2, H / 2);
+  ctx.rotate(-p.theta);
+  ctx.scale(s, s);
+  ctx.fillStyle = "#3a3d46";
+  ctx.fillRect(-36, -30, 72, 10); ctx.fillRect(-36, 20, 72, 10);
+  ctx.fillStyle = "#d9dbe0";
+  roundRect(ctx, -38, -22, 66, 44, 8); ctx.fill();
+  ctx.fillStyle = "#e9ebef";
+  roundRect(ctx, -10, -19, 30, 38, 5); ctx.fill();
+  ctx.fillStyle = FACE_COLOR;
+  ctx.fillRect(20, -12, 3, 24);
+  const liftReach = 44 * Math.cos(Math.asin(Math.max(-1, Math.min(1, (app.live.lift - LIFT_PIVOT_H) / LIFT_ARM))));
+  ctx.fillStyle = "#9da1ab";
+  ctx.fillRect(-22, -26, liftReach + 22, 4); ctx.fillRect(-22, 22, liftReach + 22, 4);
+  ctx.fillRect(liftReach, -26, 4, 52);
+  ctx.restore();
+}
+
+function updateReadout() {
+  $("r-head").textContent = `${app.live.head.toFixed(0)}°`;
+  $("r-lift").textContent = `${app.live.lift.toFixed(0)} mm`;
+  $("r-wheels").textContent = `${app.live.wheels[0].toFixed(0)} / ${app.live.wheels[1].toFixed(0)} mm/s`;
+  const lr = $("r-lights");
+  if (lr.children.length !== 5) lr.innerHTML = "<i></i><i></i><i></i><i></i><i></i>";
+  app.live.lights.forEach((col, i) => { lr.children[i].style.background = col && col !== "#000000" ? col : ""; });
+  const tl = app.timeline;
+  $("time").textContent = `${(app.t / 1000).toFixed(2)} / ${tl ? (tl.duration_ms / 1000).toFixed(2) : "0.00"} s`;
+  if (tl && document.activeElement !== $("scrub")) $("scrub").value = app.t;
+  const cap = currentCaption();
+  $("caption").innerHTML = cap ? "<span></span>" : "";
+  if (cap) $("caption").firstChild.textContent = cap;
+}
+
+// ---------- Simulation loop ----------
+
+function driveWheels() {
+  const v = parseFloat($("drive-speed").value), d = app.manual.drive;
+  let l = 0, r = 0;
+  if (d.has("fwd")) { l += v; r += v; }
+  if (d.has("back")) { l -= v; r -= v; }
+  if (d.has("left")) { l -= v * 0.6; r += v * 0.6; }
+  if (d.has("right")) { l += v * 0.6; r -= v * 0.6; }
+  return [l, r];
+}
+
+function integratePose(dtMs) {
+  const [l, r] = app.live.wheels, p = app.pose, dt = dtMs / 1000;
+  if (!l && !r) return;
+  const v = (l + r) / 2, w = (r - l) / TRACK_WIDTH;
+  p.x += v * Math.cos(p.theta) * dt;
+  p.y += v * Math.sin(p.theta) * dt;
+  p.theta += w * dt;
+  const last = p.trail[p.trail.length - 1];
+  if (!last || Math.hypot(last[0] - p.x, last[1] - p.y) > 3) {
+    p.trail.push([p.x, p.y]);
+    if (p.trail.length > 3000) p.trail.shift();
+  }
+}
+
+function approach(cur, target, maxStep) {
+  return Math.abs(target - cur) <= maxStep ? target : cur + Math.sign(target - cur) * maxStep;
+}
+
+let lastPerf = performance.now();
+function tick(now) {
+  const dt = Math.min(100, now - lastPerf);
+  lastPerf = now;
+  if (app.playing && app.timeline) {
+    const rate = parseFloat($("rate").value);
+    app.t += dt * rate;
+    if (app.t >= app.timeline.duration_ms) {
+      if ($("loop").checked) { app.t = 0; scheduleAudio(); } else { app.t = app.timeline.duration_ms; }
+    }
+    const f = frameAt(app.t);
+    if (f) applyFrame(f);
+    integratePose(dt * rate);
+    if (app.t >= app.timeline.duration_ms && !$("loop").checked) pause();
+  } else {
+    // Manual control: move towards the slider targets at realistic speeds.
+    app.live.head = approach(app.live.head, app.manual.head, 120 * dt / 1000);
+    app.live.lift = approach(app.live.lift, app.manual.lift, 120 * dt / 1000);
+    app.live.wheels = driveWheels();
+    integratePose(dt);
+  }
+  drawDisplay();
+  drawSide();
+  drawFloor();
+  updateReadout();
+  requestAnimationFrame(tick);
+}
+
+// ---------- Controls ----------
+
+function syncControls() {
+  $("head").value = app.manual.head; $("head-val").textContent = `${(+app.manual.head).toFixed(0)}°`;
+  $("lift").value = app.manual.lift; $("lift-val").textContent = `${(+app.manual.lift).toFixed(0)} mm`;
+  $("speed-val").textContent = `${$("drive-speed").value} mm/s`;
+}
+
+function resetPose() { Object.assign(app.pose, { x: 0, y: 0, theta: Math.PI / 2, trail: [] }); }
+function resetPoseIfFar() { if (Math.hypot(app.pose.x, app.pose.y) > 400) resetPose(); }
+
+function takeManualControl() { if (app.playing) pause(); }
+
+function setupControls() {
+  document.querySelectorAll("#tabs button").forEach((b) => {
+    b.onclick = () => {
+      document.querySelectorAll("#tabs button").forEach((x) => x.classList.toggle("active", x === b));
+      app.tab = b.dataset.tab;
+      renderList();
+    };
+  });
+  $("search").oninput = renderList;
+  $("play").onclick = () => { audioCtx(); app.playing ? pause() : play(); };
+  $("replay").onclick = () => { audioCtx(); seek(0); play(); };
+  $("scrub").oninput = () => seek(parseFloat($("scrub").value));
+  $("rate").onchange = () => { if (app.playing) scheduleAudio(); };
+  $("sound").onchange = () => { if (app.playing) scheduleAudio(); else stopAudio(); };
+  $("head").oninput = () => { takeManualControl(); app.manual.head = parseFloat($("head").value); syncControls(); };
+  $("lift").oninput = () => { takeManualControl(); app.manual.lift = parseFloat($("lift").value); syncControls(); };
+  $("drive-speed").oninput = syncControls;
+  $("lights").oninput = () => { takeManualControl(); app.live.lights = Array(5).fill($("lights").value); };
+  $("lights-off").onclick = () => { app.live.lights = Array(5).fill("#000000"); $("lights").value = "#000000"; };
+  $("reset-pose").onclick = resetPose;
+  document.querySelectorAll(".pad button").forEach((b) => {
+    const on = (e) => { e.preventDefault(); takeManualControl(); app.manual.drive.add(b.dataset.drive); b.classList.add("on"); };
+    const off = () => { app.manual.drive.delete(b.dataset.drive); b.classList.remove("on"); };
+    b.addEventListener("pointerdown", on);
+    b.addEventListener("pointerup", off);
+    b.addEventListener("pointerleave", off);
+    b.addEventListener("pointercancel", off);
+  });
+  const keys = { w: "fwd", s: "back", a: "left", d: "right",
+                 ArrowUp: "fwd", ArrowDown: "back", ArrowLeft: "left", ArrowRight: "right" };
+  const typing = (e) => ["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName) && e.target.type !== "range";
+  document.addEventListener("keydown", (e) => {
+    if (typing(e)) return;
+    if (e.key === " ") { e.preventDefault(); audioCtx(); app.playing ? pause() : play(); return; }
+    const k = keys[e.key];
+    if (k && (app.tab === "control" || !e.key.startsWith("Arrow"))) {
+      e.preventDefault(); takeManualControl(); app.manual.drive.add(k);
+    }
+  });
+  document.addEventListener("keyup", (e) => { const k = keys[e.key]; if (k) app.manual.drive.delete(k); });
+  syncControls();
+}
+
+async function init() {
+  setupControls();
+  requestAnimationFrame(tick);
+  try {
+    app.catalog = await getJSON("/api/catalog");
+    const n = app.catalog;
+    $("status").textContent = `${n.clips.length} Animationen · ${n.groups.length} Gruppen · ` +
+      `${n.expressions.length + 1} Gesichter · ${n.sequences.length} Sequenzen · Ton ${n.audio ? "an" : "nicht verfügbar"}`;
+    if (!n.audio) $("sound").disabled = true;
+    const neutral = decodeTimeline(await getJSON("/api/expression/Neutral"));
+    app.idleFace = neutral.faces[neutral.frames[neutral.frames.length - 1][0]];
+    renderList();
+    const m = location.hash.match(/^#(clip|group|expression|sequence)\/(.+)$/);
+    if (m) {
+      const tab = { clip: "clips", group: "groups", expression: "expressions", sequence: "sequences" }[m[1]];
+      document.querySelector(`#tabs button[data-tab=${tab}]`).click();
+      select(m[1], decodeURIComponent(m[2]), false);
+    }
+  } catch (e) {
+    $("status").textContent = "Fehler beim Laden: " + e.message;
+  }
+}
+
+init();

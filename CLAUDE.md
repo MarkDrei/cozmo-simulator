@@ -1,0 +1,30 @@
+# CLAUDE.md – cozmo-simulator
+
+Browser-based simulator for the Anki/DDL Cozmo robot, built on pycozmo. See README.md for usage and the API.
+
+## Layout
+- `simulator/timeline.py`: `Timeline` (30 fps frames: face bitmap index, head, lift, lights, wheel speeds; captions;
+  sound cues) and `SimRobot`, the command API for sequence scripts (follows `pycozmo.Client` where possible).
+- `simulator/catalog.py`: loads clips, animation groups, expressions and sequences; renders timelines and clip audio.
+- `simulator/server.py`: stdlib HTTP server (JSON API + static files), `HOST`/`PORT`, `SIM_RELOAD=1`.
+- `simulator/static/`: the web app (plain HTML/CSS/JS, canvas, WebAudio; no build step).
+- `simulator/content/`: sequence scripts, one module each with `run(robot)`; this is where new content goes.
+
+## Dependencies
+- pycozmo is pinned in `pyproject.toml` and `Dockerfile` to a commit of
+  [MarkDrei/pycozmo-fork](https://github.com/MarkDrei/pycozmo-fork) (needs `pycozmo.anim_renderer` and
+  `pycozmo.audiokinetic.resolver`). Update both pins together.
+- Sound needs `vgmstream-cli` (PATH or `PYCOZMO_VGMSTREAM`); the Docker image pins a release and checksum.
+
+## Cozmo resources
+Animations, sprites and sounds are Anki/DDL property, downloaded with `pycozmo_resources.py download` to
+`~/.pycozmo/assets`. Never commit them, rendered output of them (screenshots, videos, audio) or copies in tests;
+tests build synthetic keyframes instead.
+
+## Commands
+```
+pip install -e . --group dev    # pip >= 25.1
+flake8 && mypy && pytest
+python -m simulator.server      # http://localhost:3000
+```
+Line length 120. CI (`.github/workflows/ci.yml`) runs flake8, mypy and pytest.

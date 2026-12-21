@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cozmo-Simulator</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Cozmo-Simulator</h1>
+  <span class="sub">Animationen, Gesichter und Sequenzen testen, ohne Roboter</span>
+  <span id="status" class="status"></span>
+</header>
+<main>
+  <aside>
+    <nav id="tabs">
+      <button data-tab="clips" class="active">Animationen</button>
+      <button data-tab="groups">Gruppen</button>
+      <button data-tab="expressions">Gesichter</button>
+      <button data-tab="sequences">Sequenzen</button>
+      <button data-tab="control">Steuerung</button>
+    </nav>
+    <div id="search-wrap"><input id="search" type="search" placeholder="Suchen, z. B. happy, bored, dizzy …" autocomplete="off"></div>
+    <div id="list" class="list"></div>
+    <div id="control" class="control" hidden>
+      <label>Kopf <output id="head-val"></output><input id="head" type="range" min="-25" max="44.5" step="0.5" value="0"></label>
+      <label>Hebearm <output id="lift-val"></output><input id="lift" type="range" min="32" max="92" step="1" value="32"></label>
+      <label>Rücken-LEDs <input id="lights" type="color" value="#000000"><button id="lights-off" class="small">aus</button></label>
+      <div class="pad-wrap">
+        <span>Fahren (Tasten W A S D)</span>
+        <div class="pad">
+          <button data-drive="fwd" style="grid-area: up">▲</button>
+          <button data-drive="left" style="grid-area: left">◀</button>
+          <button data-drive="right" style="grid-area: right">▶</button>
+          <button data-drive="back" style="grid-area: down">▼</button>
+        </div>
+        <label>Tempo <output id="speed-val"></output><input id="drive-speed" type="range" min="20" max="200" step="10" value="80"></label>
+      </div>
+      <button id="reset-pose">Position zurücksetzen</button>
+    </div>
+  </aside>
+  <section id="stage">
+    <div class="display-wrap">
+      <canvas id="display" width="640" height="320"></canvas>
+      <div id="caption" class="caption"></div>
+    </div>
+    <div class="views">
+      <figure><canvas id="side" width="520" height="300"></canvas><figcaption>Seitenansicht</figcaption></figure>
+      <figure><canvas id="floor" width="520" height="300"></canvas><figcaption>Draufsicht (Raster 10 cm)</figcaption></figure>
+    </div>
+    <div class="transport">
+      <button id="play" title="Abspielen/Pause (Leertaste)">▶</button>
+      <button id="replay" title="Nochmal">↺</button>
+      <input id="scrub" type="range" min="0" max="1000" value="0">
+      <span id="time" class="time">0.00 / 0.00 s</span>
+      <select id="rate" title="Geschwindigkeit">
+        <option value="0.25">0,25×</option><option value="0.5">0,5×</option>
+        <option value="1" selected>1×</option><option value="2">2×</option>
+      </select>
+      <label class="check"><input id="loop" type="checkbox"> Schleife</label>
+      <label class="check"><input id="sound" type="checkbox" checked> Ton</label>
+    </div>
+    <div class="info">
+      <div><b id="title">Nichts ausgewählt</b> <span id="meta" class="muted"></span></div>
+      <div class="readout">
+        <span>Kopf <b id="r-head">0°</b></span>
+        <span>Arm <b id="r-lift">32 mm</b></span>
+        <span>Räder <b id="r-wheels">0 / 0 mm/s</b></span>
+        <span class="lights-readout" id="r-lights"></span>
+      </div>
+    </div>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

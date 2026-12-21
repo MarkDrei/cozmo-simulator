@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+/build/
+/dist/
+*.egg-info/
+/.venv/
+/.mypy_cache/
+/.pytest_cache/
+
+# Machine-specific Claude Code notes
+/CLAUDE.local.md
