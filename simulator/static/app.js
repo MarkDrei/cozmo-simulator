@@ -282,63 +282,137 @@ function roundRect(ctx, x, y, w, h, r) {
   ctx.roundRect(x, y, w, h, r);
 }
 
+// Robot drawing (mm). Colours follow the real robot: white shell, dark treads, black face plate.
+const RC = { shell: "#eef0f3", shade: "#c3c7cf", edge: "#16181d", tread: "#24262b", rim: "#3a3d45",
+             wheel: "#5b5f69", hub: "#8b909b", plate: "#08090b", panel: "#2a2d34", off: "#4a4e58" };
+const lit = (col) => col && col !== "#000000";
+const liftAngle = () => Math.asin(Math.max(-1, Math.min(1, (app.live.lift - LIFT_PIVOT_H) / LIFT_ARM)));
+
+function paint(ctx, fill, lw = 0.7, stroke = RC.edge) {
+  ctx.fillStyle = fill; ctx.fill();
+  if (lw) { ctx.lineWidth = lw; ctx.strokeStyle = stroke; ctx.lineJoin = "round"; ctx.stroke(); }
+}
+
+function vGrad(ctx, y0, y1, c0, c1) {
+  const g = ctx.createLinearGradient(0, y0, 0, y1);
+  g.addColorStop(0, c0); g.addColorStop(1, c1);
+  return g;
+}
+
+function faceGlows() {
+  const face = app.live.face || app.idleFace;
+  return !!(face && face.some((b) => b));
+}
+
 function drawSide() {
   const c = $("side"), ctx = c.getContext("2d");
-  const W = c.width, H = c.height, s = 2.6, gx = W / 2 - 10, gy = H - 40;
+  const W = c.width, H = c.height, s = 2.6, gx = W / 2 - 14, gy = H - 34;
   ctx.clearRect(0, 0, W, H);
   ctx.fillStyle = "#23262e";
   ctx.fillRect(0, gy, W, 2);
   ctx.save();
   ctx.translate(gx, gy);
   ctx.scale(s, -s);  // mm, y up, robot faces right
+  ctx.lineCap = "round";
 
-  // Treads.
-  ctx.fillStyle = "#3a3d46";
-  roundRect(ctx, -36, 0, 72, 22, 11); ctx.fill();
-  ctx.fillStyle = "#555966";
-  for (const x of [-25, 0, 25]) { ctx.beginPath(); ctx.arc(x, 11, 8, 0, 2 * Math.PI); ctx.fill(); }
+  // Contact shadow.
+  ctx.fillStyle = "rgba(0,0,0,0.45)";
+  ctx.beginPath(); ctx.ellipse(0, 0, 44, 2.2, 0, 0, 2 * Math.PI); ctx.fill();
 
-  // Body.
-  ctx.fillStyle = "#d9dbe0";
-  roundRect(ctx, -38, 18, 66, 40, 8); ctx.fill();
+  // Body shell: rounded back, flat top, front hidden under the head.
+  ctx.beginPath();
+  ctx.moveTo(-30, 14);
+  ctx.lineTo(-34, 30);
+  ctx.quadraticCurveTo(-36, 47, -24, 49);
+  ctx.lineTo(16, 49);
+  ctx.lineTo(24, 30);
+  ctx.lineTo(22, 14);
+  ctx.closePath();
+  paint(ctx, vGrad(ctx, 50, 14, RC.shell, RC.shade));
 
-  // Backpack lights on top (back, middle, front) and the side light.
+  // Backpack: dark panel on the back with the back, middle and front lights; side light below it.
   const L = app.live.lights;
-  const lit = (col) => col && col !== "#000000";
-  [[3, -32], [2, -22], [1, -12]].forEach(([i, x]) => {
-    ctx.fillStyle = lit(L[i]) ? L[i] : "#8d9099";
-    roundRect(ctx, x, 56, 8, 3.5, 1.5); ctx.fill();
-  });
-  ctx.fillStyle = lit(L[0]) ? L[0] : "#b5b8bf";
-  ctx.beginPath(); ctx.arc(-26, 40, 3, 0, 2 * Math.PI); ctx.fill();
-
-  // Head, pivoting near the top front of the body.
   ctx.save();
-  ctx.translate(12, 56);
+  ctx.translate(-27, 47); ctx.rotate(0.12);
+  roundRect(ctx, -3, -1.5, 26, 4.5, 2); paint(ctx, RC.panel, 0.5);
+  [[3, 0], [2, 7.5], [1, 15]].forEach(([i, x]) => {
+    ctx.fillStyle = lit(L[i]) ? L[i] : RC.off;
+    roundRect(ctx, x - 1.5, 0, 6, 2, 1); ctx.fill();
+    if (lit(L[i])) { ctx.shadowColor = L[i]; ctx.shadowBlur = 8; ctx.fill(); ctx.shadowBlur = 0; }
+  });
+  ctx.restore();
+  roundRect(ctx, -31, 33, 3, 8, 1.5); paint(ctx, lit(L[0]) ? L[0] : RC.off, 0.4);
+
+  // Tread unit: rubber track around two drive wheels and a small idler.
+  roundRect(ctx, -37, 0, 74, 23, 11.5); paint(ctx, RC.tread, 0.8);
+  ctx.save();
+  ctx.setLineDash([1.4, 1.6]); ctx.lineWidth = 1.6; ctx.strokeStyle = "#0e0f12";
+  roundRect(ctx, -36.2, 0.8, 72.4, 21.4, 10.7); ctx.stroke();
+  ctx.restore();
+  roundRect(ctx, -33.5, 3.5, 67, 16, 8); paint(ctx, RC.rim, 0);
+  for (const [x, r] of [[-24, 7.5], [24, 7.5], [0, 4.5]]) {
+    ctx.beginPath(); ctx.arc(x, 11.5, r, 0, 2 * Math.PI); paint(ctx, RC.wheel, 0.6);
+    ctx.beginPath(); ctx.arc(x, 11.5, r * 0.45, 0, 2 * Math.PI); paint(ctx, RC.hub, 0.4);
+    if (r > 5) {
+      ctx.strokeStyle = "#454852"; ctx.lineWidth = 0.6;
+      for (let k = 0; k < 6; k++) {
+        const t = k * Math.PI / 3 + app.pose.x / 7.5;  // spokes turn when the robot drives
+        ctx.beginPath();
+        ctx.moveTo(x + Math.cos(t) * r * 0.5, 11.5 + Math.sin(t) * r * 0.5);
+        ctx.lineTo(x + Math.cos(t) * r * 0.9, 11.5 + Math.sin(t) * r * 0.9);
+        ctx.stroke();
+      }
+    }
+  }
+
+  // Head: box pivoting at the top front of the body, black face plate on the front.
+  ctx.save();
+  ctx.translate(6, 45);
   ctx.rotate(app.live.head * Math.PI / 180);
-  ctx.fillStyle = "#e9ebef";
-  roundRect(ctx, -24, -6, 44, 34, 6); ctx.fill();
-  ctx.fillStyle = "#050507";
-  ctx.fillRect(19, 0, 3, 24);
-  const face = app.live.face || app.idleFace;
-  if (face && face.some((b) => b)) { ctx.fillStyle = FACE_COLOR; ctx.fillRect(21, 4, 1.6, 16); }
+  ctx.beginPath();
+  ctx.moveTo(-14, -5);
+  ctx.lineTo(17, -5);
+  ctx.quadraticCurveTo(21, -5, 21, -1);
+  ctx.lineTo(21, 22);
+  ctx.quadraticCurveTo(21, 26, 17, 26);
+  ctx.lineTo(-12, 26);
+  ctx.quadraticCurveTo(-21, 26, -22, 18);
+  ctx.lineTo(-22, 3);
+  ctx.quadraticCurveTo(-22, -5, -14, -5);
+  paint(ctx, vGrad(ctx, 26, -5, "#ffffff", RC.shade));
+  ctx.strokeStyle = "rgba(0,0,0,0.14)"; ctx.lineWidth = 0.6;   // seam around the face module
+  ctx.beginPath(); ctx.moveTo(13, -4); ctx.lineTo(13, 25); ctx.stroke();
+  roundRect(ctx, 19.5, -3, 3.4, 27, 1.4); paint(ctx, RC.plate, 0.5);
+  if (faceGlows()) {
+    ctx.fillStyle = FACE_COLOR; ctx.shadowColor = FACE_COLOR; ctx.shadowBlur = 10;
+    ctx.fillRect(22.1, 5, 1.2, 13); ctx.shadowBlur = 0;
+  }
   ctx.restore();
 
-  // Lift arms and fork.
-  const a = Math.asin(Math.max(-1, Math.min(1, (app.live.lift - LIFT_PIVOT_H) / LIFT_ARM)));
-  const px = -22, py = LIFT_PIVOT_H, ex = px + LIFT_ARM * Math.cos(a), ey = py + LIFT_ARM * Math.sin(a);
-  ctx.strokeStyle = "#9da1ab"; ctx.lineWidth = 4; ctx.lineCap = "round";
-  ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(ex, ey); ctx.stroke();
-  ctx.fillStyle = "#9da1ab";
-  roundRect(ctx, ex - 1, ey - 12, 4, 18, 1.5); ctx.fill();
-  ctx.fillStyle = "#6e727c";
-  ctx.beginPath(); ctx.arc(px, py, 3, 0, 2 * Math.PI); ctx.fill();
+  // Lift: parallelogram linkage from the back of the body, fork with hooks at the front.
+  const a = liftAngle(), px = -22, py = LIFT_PIVOT_H;
+  const dx = LIFT_ARM * Math.cos(a), dy = LIFT_ARM * Math.sin(a);
+  const bar = (x0, y0, w) => {
+    ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x0 + dx, y0 + dy);
+    ctx.strokeStyle = RC.edge; ctx.lineWidth = w + 1.4; ctx.stroke();
+    ctx.strokeStyle = "#dfe2e7"; ctx.lineWidth = w; ctx.stroke();
+  };
+  bar(px, py - 9, 2.4);
+  bar(px, py, 4);
+  const ex = px + dx, ey = py + dy;
+  ctx.beginPath();
+  ctx.moveTo(ex - 2, ey + 4); ctx.lineTo(ex + 4, ey + 4); ctx.lineTo(ex + 4, ey - 12);
+  ctx.lineTo(ex + 7, ey - 12); ctx.lineTo(ex + 7, ey - 16); ctx.lineTo(ex - 2, ey - 16); ctx.closePath();
+  paint(ctx, "#d4d7dd", 0.6);
+  for (const y of [py, py - 9]) {
+    ctx.beginPath(); ctx.arc(px, y, 2.6, 0, 2 * Math.PI); paint(ctx, RC.hub, 0.5);
+  }
   ctx.restore();
 }
 
 function drawFloor() {
   const c = $("floor"), ctx = c.getContext("2d");
-  const W = c.width, H = c.height, s = 1.4;
+  const W = c.width, H = c.height, s = 2;
   const p = app.pose;
   ctx.fillStyle = "#14161b";
   ctx.fillRect(0, 0, W, H);
@@ -361,23 +435,59 @@ function drawFloor() {
     p.trail.forEach(([x, y], i) => { const [sx, sy] = toScreen(x, y); i ? ctx.lineTo(sx, sy) : ctx.moveTo(sx, sy); });
     ctx.stroke();
   }
-  // Robot.
+  // Robot, x forward, y to its left.
   ctx.save();
   ctx.translate(W / 2, H / 2);
   ctx.rotate(-p.theta);
   ctx.scale(s, s);
-  ctx.fillStyle = "#3a3d46";
-  ctx.fillRect(-36, -30, 72, 10); ctx.fillRect(-36, 20, 72, 10);
-  ctx.fillStyle = "#d9dbe0";
-  roundRect(ctx, -38, -22, 66, 44, 8); ctx.fill();
-  ctx.fillStyle = "#e9ebef";
-  roundRect(ctx, -10, -19, 30, 38, 5); ctx.fill();
-  ctx.fillStyle = FACE_COLOR;
-  ctx.fillRect(20, -12, 3, 24);
-  const liftReach = 44 * Math.cos(Math.asin(Math.max(-1, Math.min(1, (app.live.lift - LIFT_PIVOT_H) / LIFT_ARM))));
-  ctx.fillStyle = "#9da1ab";
-  ctx.fillRect(-22, -26, liftReach + 22, 4); ctx.fillRect(-22, 22, liftReach + 22, 4);
-  ctx.fillRect(liftReach, -26, 4, 52);
+  ctx.lineCap = "round";
+  ctx.fillStyle = "rgba(0,0,0,0.35)"; ctx.shadowColor = "#000"; ctx.shadowBlur = 12;
+  roundRect(ctx, -36, -30, 72, 60, 8); ctx.fill(); ctx.shadowBlur = 0;
+
+  // Treads with moving grooves.
+  for (const side of [-1, 1]) {
+    const y = side > 0 ? 20 : -31;
+    roundRect(ctx, -37, y, 74, 11, 4); paint(ctx, RC.tread, 0.8);
+    ctx.save();
+    roundRect(ctx, -37, y, 74, 11, 4); ctx.clip();
+    ctx.strokeStyle = "#0e0f12"; ctx.lineWidth = 1.2;
+    const off = ((p.x * Math.cos(p.theta) + p.y * Math.sin(p.theta)) % 4 + 4) % 4;
+    for (let x = -40 + off; x < 40; x += 4) { ctx.beginPath(); ctx.moveTo(x, y + 1.5); ctx.lineTo(x, y + 9.5); ctx.stroke(); }
+    ctx.restore();
+  }
+
+  // Body shell and backpack lights (back, middle, front along the spine; left/right on the sides).
+  roundRect(ctx, -35, -21, 66, 42, 10); paint(ctx, RC.shade);
+  roundRect(ctx, -33, -19, 62, 38, 9); paint(ctx, RC.shell, 0);
+  const L = app.live.lights;
+  roundRect(ctx, -31, -5, 22, 10, 4); paint(ctx, RC.panel, 0.5);
+  [[3, -28], [2, -22.5], [1, -17]].forEach(([i, x]) => {
+    ctx.fillStyle = lit(L[i]) ? L[i] : RC.off;
+    roundRect(ctx, x, -2.5, 4.5, 5, 1); ctx.fill();
+    if (lit(L[i])) { ctx.shadowColor = L[i]; ctx.shadowBlur = 8; ctx.fill(); ctx.shadowBlur = 0; }
+  });
+  for (const [i, y] of [[0, 17], [4, -20]]) {
+    roundRect(ctx, -30, y, 8, 3, 1.5); paint(ctx, lit(L[i]) ? L[i] : RC.off, 0.4);
+  }
+
+  // Head seen from above: it gets shorter as it tilts, the face plate stays at the front.
+  const hc = Math.cos(app.live.head * Math.PI / 180);
+  const hb = -8, hf = hb + 36 * hc;
+  ctx.fillStyle = vGrad(ctx, -18, 18, RC.shell, "#ffffff");
+  roundRect(ctx, hb, -17, hf - hb, 34, 5); paint(ctx, ctx.fillStyle);
+  roundRect(ctx, hf - 1, -15, 3, 30, 1); paint(ctx, RC.plate, 0.5);
+  if (faceGlows()) { ctx.fillStyle = FACE_COLOR; ctx.fillRect(hf + 1, -9, 1, 18); }
+
+  // Lift arms along both sides of the head, crossbar fork in front.
+  const reach = -22 + LIFT_ARM * Math.cos(liftAngle());
+  for (const y of [-21, 21]) {
+    ctx.beginPath(); ctx.moveTo(-22, y); ctx.lineTo(reach, y);
+    ctx.strokeStyle = RC.edge; ctx.lineWidth = 4.4; ctx.stroke();
+    ctx.strokeStyle = "#dfe2e7"; ctx.lineWidth = 3; ctx.stroke();
+    ctx.beginPath(); ctx.arc(-22, y, 2.6, 0, 2 * Math.PI); paint(ctx, RC.hub, 0.5);
+  }
+  roundRect(ctx, reach - 1, -23, 4, 46, 1.5); paint(ctx, "#d4d7dd", 0.7);
+  for (const y of [-12, 9]) { roundRect(ctx, reach + 2.5, y, 3, 3, 0.8); paint(ctx, "#d4d7dd", 0.5); }
   ctx.restore();
 }
 
