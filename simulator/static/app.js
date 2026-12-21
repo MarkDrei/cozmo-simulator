@@ -113,7 +113,6 @@ const isMobile = () => window.matchMedia("(max-width: 900px)").matches;
 
 async function select(kind, id, fromUser = true) {
   app.selected = { kind, id };
-  if (fromUser && isMobile()) window.scrollTo({ top: 0, behavior: "smooth" });
   location.hash = `${kind}/${encodeURIComponent(id)}`;
   renderList();
   $("title").textContent = id;
@@ -468,7 +467,17 @@ function resetPoseIfFar() { if (Math.hypot(app.pose.x, app.pose.y) > 400) resetP
 
 function takeManualControl() { if (app.playing) pause(); }
 
+// Side/top views and readout: optional, so a phone keeps room for the list. Stored per device.
+function setDetails(show, remember = true) {
+  document.body.classList.toggle("no-details", !show);
+  $("details").setAttribute("aria-pressed", String(show));
+  if (remember) localStorage.setItem("sim.details", show ? "1" : "0");
+}
+
 function setupControls() {
+  const stored = localStorage.getItem("sim.details");
+  setDetails(stored === null ? !isMobile() : stored === "1", false);
+  $("details").onclick = () => setDetails(document.body.classList.contains("no-details"));
   document.querySelectorAll("#tabs button").forEach((b) => {
     b.onclick = () => {
       document.querySelectorAll("#tabs button").forEach((x) => x.classList.toggle("active", x === b));
@@ -502,6 +511,7 @@ function setupControls() {
   document.addEventListener("keydown", (e) => {
     if (typing(e)) return;
     if (e.key === " ") { e.preventDefault(); audioCtx(); app.playing ? pause() : play(); return; }
+    if (e.key === "v") { $("details").click(); return; }
     const k = keys[e.key];
     if (k && (app.tab === "control" || !e.key.startsWith("Arrow"))) {
       e.preventDefault(); takeManualControl(); app.manual.drive.add(k);

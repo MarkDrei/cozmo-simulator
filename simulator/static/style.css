@@ -60,6 +60,9 @@ figcaption { color: var(--muted); font-size: 12px; text-align: center; padding-t
 #scrub { flex: 1; accent-color: var(--accent); }
 .time { font-variant-numeric: tabular-nums; color: var(--muted); min-width: 110px; }
 select { background: var(--panel2); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 5px; }
+.transport .toggle { width: auto; padding: 0 10px; font-size: 13px; }
+.transport .toggle[aria-pressed=true] { border-color: var(--accent); color: var(--accent); }
+.no-details .views, .no-details .readout { display: none; }
 .check { display: flex; gap: 4px; align-items: center; color: var(--muted); }
 .info { width: min(1068px, 100%); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
 .readout { display: flex; gap: 16px; color: var(--muted); align-items: center; }
@@ -67,24 +70,32 @@ select { background: var(--panel2); color: var(--fg); border: 1px solid var(--li
 .lights-readout { display: flex; gap: 4px; }
 .lights-readout i { width: 12px; height: 12px; border-radius: 50%; background: #2a2c34; display: inline-block; }
 @media (max-width: 900px) {
-  body { height: auto; min-height: 100vh; }
-  header { flex-wrap: wrap; gap: 4px 12px; padding: 8px 12px; }
+  /* App layout: the stage stays on top, the list takes the remaining height and scrolls on its own. */
+  body { height: 100vh; height: 100dvh; }
+  header { gap: 10px; padding: 6px 12px; align-items: center; }
+  header h1 { font-size: 15px; white-space: nowrap; }
   header .sub { display: none; }
-  .status { margin-left: 0; width: 100%; }
-  main { display: flex; flex-direction: column; }
-  #stage { order: 1; overflow: visible; padding: 10px 10px 4px; gap: 8px; }
-  aside { order: 2; border-right: none; border-top: 1px solid var(--line); }
-  #tabs { grid-template-columns: repeat(5, 1fr); gap: 3px; padding: 8px; }
-  #tabs button { font-size: 12px; padding: 8px 2px; }
-  .list { max-height: 70vh; }
-  .list .item { padding: 10px 8px; }
-  .display-wrap { padding: 8px; border-radius: 12px; }
-  #display { width: calc(100vw - 40px); }
+  .status { font-size: 11px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  main { display: flex; flex-direction: column; overflow-y: auto; }
+  #stage { order: 1; flex: none; overflow: visible; padding: 8px 10px 6px; gap: 6px; }
+  aside { order: 2; flex: 1 0 260px; min-height: 260px; border-right: none; border-top: 1px solid var(--line); }
+  #tabs { grid-template-columns: repeat(5, 1fr); gap: 3px; padding: 6px 8px; }
+  #tabs button { font-size: 12px; padding: 7px 2px; }
+  #search-wrap { padding: 0 8px 6px; }
+  .list .item { padding: 9px 8px; }
+  .display-wrap { padding: 6px; border-radius: 12px; }
+  #display { width: calc(100vw - 36px); max-height: 30dvh; object-fit: contain; }
   .views { gap: 6px; flex-wrap: nowrap; margin-top: 4px; }
   figure { padding: 3px; }
   figure canvas { width: calc(50vw - 20px); }
   .transport { gap: 6px; flex-wrap: wrap; }
-  #scrub { order: 10; flex-basis: 100%; }
+  .transport > button:not(.toggle) { width: 40px; height: 34px; }
+  /* Two rows: play, replay, scrub, time / speed, loop, sound, views. */
+  #scrub { flex: 1 1 calc(100% - 200px); min-width: 0; }
+  .time { min-width: 0; font-size: 12px; }
+  .transport select, .transport .check, .transport .toggle { order: 1; }
+  .transport .toggle { margin-left: auto; height: 32px; }
   .info { font-size: 13px; }
+  .info > div:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .readout { gap: 10px; flex-wrap: wrap; }
 }
