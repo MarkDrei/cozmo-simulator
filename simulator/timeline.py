@@ -40,6 +40,11 @@ def expression_params(name: str) -> np.ndarray:
     return np.array(cls().params, dtype=np.float64)
 
 
+def render_face(params: np.ndarray) -> Image.Image:
+    """ Render procedural face parameters; rounding lets nearly equal faces share a cache entry. """
+    return anim_renderer.render_face_params(tuple(float(p) for p in np.round(params, 4)))
+
+
 def body_motion_to_wheels(speed: float, radius: float | str) -> tuple[float, float]:
     """ Wheel speeds in mm/s for an animation body motion keyframe. """
     if radius == "STRAIGHT":
@@ -129,7 +134,7 @@ class SimRobot:
         self.head = 0.0
         self.lift = robot.MIN_LIFT_HEIGHT.mm
         self.lights: tuple[str, ...] = OFF
-        self._face_idx = self.timeline.add_face(anim_renderer.render_face_params(self.face_params))
+        self._face_idx = self.timeline.add_face(render_face(self.face_params))
 
     # --- Helpers ---
 
@@ -198,7 +203,7 @@ class SimRobot:
         start, n = self.face_params, self._frames(transition)
         for i in range(1, n + 1):
             params = start + (target - start) * i / n
-            self._face_idx = self.timeline.add_face(anim_renderer.render_face_params(params))
+            self._face_idx = self.timeline.add_face(render_face(params))
             self._emit()
         self.face_params = target.copy()
         self.wait(duration)

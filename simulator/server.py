@@ -4,7 +4,7 @@ Cozmo simulator web server.
 
     python -m simulator.server            # serves on 0.0.0.0:3000 (HOST/PORT environment variables)
 
-Needs the Cozmo resources (pycozmo_resources.py download, or PYCOZMO_DIR pointing at a directory that contains
+Needs the Cozmo resources (pycozmo_resources download, or PYCOZMO_DIR pointing at a directory that contains
 them in assets/).
 
 """
@@ -123,7 +123,7 @@ def main() -> None:
     catalog = Catalog()
     logger.info("Loaded %d clips, %d groups, %d sequences in %.1f s (audio: %s).", len(catalog.clips),
                 len(catalog.groups), len(catalog.sequences), time.perf_counter() - start,
-                "on" if catalog.vgmstream else "off")
+                "on" if catalog.mixer else "off")
     host = os.environ.get("HOST", "0.0.0.0")
     port = int(os.environ.get("PORT", "3000"))
     server = ThreadingHTTPServer((host, port), Handler)

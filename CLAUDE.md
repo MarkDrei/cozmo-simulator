@@ -12,12 +12,13 @@ Browser-based simulator for the Anki/DDL Cozmo robot, built on pycozmo. See READ
 
 ## Dependencies
 - pycozmo is pinned in `pyproject.toml` and `Dockerfile` to a commit of
-  [MarkDrei/pycozmo-fork](https://github.com/MarkDrei/pycozmo-fork) (needs `pycozmo.anim_renderer` and
-  `pycozmo.audiokinetic.resolver`). Update both pins together.
-- Sound needs `vgmstream-cli` (PATH or `PYCOZMO_VGMSTREAM`); the Docker image pins a release and checksum.
+  [MarkDrei/pycozmo-fork](https://github.com/MarkDrei/pycozmo-fork) (needs `pycozmo.anim_renderer`,
+  `pycozmo.anim_audio` and `pycozmo.audiokinetic.resolver`). Update both pins together.
+- Sound is decoded natively by pycozmo (`soundfile`/libsndfile) and needs the WWise Vorbis codebooks in
+  `<assets>/wwise/` (`pycozmo_resources download`).
 
 ## Cozmo resources
-Animations, sprites and sounds are Anki/DDL property, downloaded with `pycozmo_resources.py download` to
+Animations, sprites and sounds are Anki/DDL property, downloaded with `pycozmo_resources download` to
 `~/.pycozmo/assets`. Never commit them, rendered output of them (screenshots, videos, audio) or copies in tests;
 tests build synthetic keyframes instead.
 

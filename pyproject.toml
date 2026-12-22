@@ -11,8 +11,8 @@ license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
-    # pycozmo with anim_renderer and the Wwise event resolver (fork, intended for upstream).
-    "pycozmo @ https://github.com/MarkDrei/pycozmo-fork/archive/5713de7e12b5c3df745f85d8267be57550c2a5a4.tar.gz",
+    # pycozmo with anim_renderer and animation sound (fork, offered upstream as PRs #93 and #94).
+    "pycozmo @ https://github.com/MarkDrei/pycozmo-fork/archive/e4abf9e95791d65f37d82ce2995f24f402ebda91.tar.gz",
 ]
 
 [project.urls]

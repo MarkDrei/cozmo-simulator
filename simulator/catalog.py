@@ -7,21 +7,28 @@ Content catalog: stock animation clips, animation groups, facial expressions and
 from __future__ import annotations
 
 import importlib
+import io
+import logging
 import pathlib
 import pkgutil
 import random
 import re
 import threading
+import wave
 from dataclasses import dataclass
 from types import ModuleType
 from typing import Any
 
 import pycozmo
-from pycozmo import anim, anim_encoder, anim_renderer
-from pycozmo.audiokinetic.resolver import EventResolver, decode_wem, find_vgmstream
+import numpy as np
+from pycozmo import anim, anim_audio, anim_encoder, anim_renderer, audio
+from pycozmo.audiokinetic.resolver import EventResolver
 
 from . import content
 from .timeline import SimRobot, Timeline, clip_timeline, expression_names, expression_timeline
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -60,8 +67,12 @@ class Catalog:
                        if any(m.name in self.clips for m in group.members)}
         self.sequences: dict[str, ModuleType] = {}
         self.reload_sequences()
-        self.vgmstream = find_vgmstream()
-        self.resolver = EventResolver(self.sound_dir) if self.vgmstream else None
+        # Most sounds are WWise Vorbis, which needs the codebooks from "pycozmo_resources download".
+        self.mixer: anim_audio.AnimAudioMixer | None = None
+        if pycozmo.util.get_wwise_codebooks_path().exists():
+            self.mixer = anim_audio.AnimAudioMixer(EventResolver.load(self.sound_dir))
+        else:
+            logger.warning("WWise Vorbis codebooks not found, sound is off. Run 'pycozmo_resources download'.")
 
     def reload_sequences(self) -> None:
         self.sequences = {}
@@ -98,7 +109,7 @@ class Catalog:
             "expressions": expression_names(),
             "sequences": [{"id": sid, "title": getattr(m, "TITLE", sid), "description": getattr(m, "DESCRIPTION", "")}
                           for sid, m in sorted(self.sequences.items())],
-            "audio": self.vgmstream is not None,
+            "audio": self.mixer is not None,
         }
 
     # --- Timelines ---
@@ -124,29 +135,22 @@ class Catalog:
 
     # --- Audio ---
 
-    def clip_audio(self, name: str, sample_rate: int = 22050) -> bytes | None:
-        """ WAV file with a clip's sound track, or None without vgmstream. """
+    def clip_audio(self, name: str) -> bytes | None:
+        """ WAV file with a clip's sound track, or None without sound. """
         clip = self.clip(name)
-        if clip is None or self.resolver is None or self.vgmstream is None:
+        if clip is None or self.mixer is None:
             return None
-        vgmstream = self.vgmstream
         with self._lock:
-            track = anim_renderer.render_audio(clip, self.resolver, lambda data: decode_wem(data, vgmstream),
-                                               sample_rate, seed=random.randrange(1 << 30))
-        return to_wav(track, sample_rate)
+            track = self.mixer.mix(clip, seed=random.randrange(1 << 30))
+        return to_wav(track, audio.SAMPLE_RATE)
 
 
-def to_wav(track: Any, sample_rate: int) -> bytes:
-    import io
-    import wave
-
-    import numpy as np
-
-    pcm = (np.clip(track, -1.0, 1.0) * 32767).astype("<i2")
+def to_wav(track: np.ndarray, sample_rate: int) -> bytes:
+    """ Mono 16-bit WAV file from int16 samples. """
     buf = io.BytesIO()
     with wave.open(buf, "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
         w.setframerate(sample_rate)
-        w.writeframes(pcm.tobytes())
+        w.writeframes(track.astype("<i2").tobytes())
     return buf.getvalue()

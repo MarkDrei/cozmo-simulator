@@ -6,8 +6,8 @@ groups, the procedural facial expressions, sequence scripts, and manual control 
 driving).
 
 It shows the OLED display as Cozmo renders it (procedural faces interpolated at 30 fps, scan lines), a side view
-with head angle and lift, and a top-down view that integrates the wheel speeds. Sound plays when the server finds
-`vgmstream-cli` (PATH or `PYCOZMO_VGMSTREAM`) to decode the WWise audio files.
+with head angle and lift, and a top-down view that integrates the wheel speeds. Sound plays when the WWise Vorbis
+codebooks are there (`pycozmo_resources download` gets them with the resources).
 
 The user interface is currently in German.
 
@@ -19,19 +19,19 @@ part of this repository or its Docker image. pycozmo downloads them from an arch
 and unpacks them to `~/.pycozmo/assets` (about 570 MB):
 
 ```
-pycozmo_resources.py download
+pycozmo_resources download
 ```
 
 ## Run locally
 
-Python >= 3.11. The simulator needs pycozmo with the off-line renderer and sound resolver, which are currently in
-the fork [MarkDrei/pycozmo-fork](https://github.com/MarkDrei/pycozmo-fork) (intended for upstream); `pyproject.toml`
-pins it.
+Python >= 3.11. The simulator needs pycozmo with the off-line renderer and animation sound, which are currently in
+the fork [MarkDrei/pycozmo-fork](https://github.com/MarkDrei/pycozmo-fork) (offered upstream as PRs #93 and #94);
+`pyproject.toml` pins it.
 
 ```
 python -m venv .venv && . .venv/bin/activate
 pip install -e . --group dev           # pip >= 25.1; or: uv venv && uv pip install -e . --group dev
-pycozmo_resources.py download          # once
+pycozmo_resources download             # once
 python -m simulator.server             # http://localhost:3000, HOST/PORT to change
 ```
 
@@ -39,8 +39,8 @@ Set `SIM_RELOAD=1` to reload sequence scripts on every run while writing them.
 
 ## Docker
 
-The image installs pycozmo without its heavy optional dependencies (opencv) and includes vgmstream for sound
-(pinned release and checksum), but not the Cozmo resources; mount them read-only:
+The image installs pycozmo without its heavy optional dependencies (opencv), but not the Cozmo resources; mount them
+read-only:
 
 ```
 docker build -t cozmo-simulator .
@@ -59,7 +59,7 @@ They follow `pycozmo.Client` where possible, so sequences can be ported to the r
 |---|---|
 | `/api/catalog` | clips, groups, expressions, sequences, audio availability |
 | `/api/clip/<name>` | timeline of a clip |
-| `/api/clip/<name>/audio.wav` | sound track of a clip (needs vgmstream) |
+| `/api/clip/<name>/audio.wav` | sound track of a clip, 22,320 Hz (needs the codebooks) |
 | `/api/group/<name>` | timeline of a random group member |
 | `/api/expression/<name>` | timeline blending into an expression |
 | `/api/sequence/<id>` | timeline of a sequence script |
@@ -77,6 +77,5 @@ flake8 && mypy && pytest
 
 ## License
 
-MIT, see [LICENSE](LICENSE). pycozmo is MIT licensed as well. vgmstream is downloaded at image build time and keeps
-its own license. Cozmo is a trademark of Digital Dream Labs; this project is not affiliated with Digital Dream Labs
+MIT, see [LICENSE](LICENSE). pycozmo is MIT licensed as well. Cozmo is a trademark of Digital Dream Labs; this project is not affiliated with Digital Dream Labs
 or Anki.
