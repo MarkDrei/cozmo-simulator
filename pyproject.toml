@@ -11,8 +11,8 @@ license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
-    # pycozmo with anim_renderer and animation sound (fork, offered upstream as PRs #93 and #94).
-    "pycozmo @ https://github.com/MarkDrei/pycozmo-fork/archive/e4abf9e95791d65f37d82ce2995f24f402ebda91.tar.gz",
+    # pycozmo with anim_renderer and animation sound: upstream master, not in a release yet, by way of the fork.
+    "pycozmo @ https://github.com/MarkDrei/pycozmo-fork/archive/4ea26608111bd244b7adb38b4d465ba64cb3ab50.tar.gz",
 ]
 
 [project.urls]

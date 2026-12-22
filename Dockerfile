@@ -8,7 +8,7 @@ WORKDIR /app
 
 # pycozmo without its full dependency list (opencv, dpkt are not needed here); same pin as pyproject.toml.
 # soundfile bundles libsndfile, which decodes the WWise Vorbis sounds.
-ARG PYCOZMO_URL=https://github.com/MarkDrei/pycozmo-fork/archive/e4abf9e95791d65f37d82ce2995f24f402ebda91.tar.gz
+ARG PYCOZMO_URL=https://github.com/MarkDrei/pycozmo-fork/archive/4ea26608111bd244b7adb38b4d465ba64cb3ab50.tar.gz
 RUN pip install --no-cache-dir numpy "Pillow>=9.1" "flatbuffers>=2.0" soundfile \
     && pip install --no-cache-dir --no-deps "${PYCOZMO_URL}"
 COPY LICENSE ./

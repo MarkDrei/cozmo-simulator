@@ -51,6 +51,11 @@ button { font: inherit; }
 #display { display: block; width: min(640px, 70vw); height: auto; image-rendering: pixelated; }
 .caption { position: absolute; left: 0; right: 0; bottom: -14px; text-align: center; }
 .caption span { background: #1d3440; color: var(--accent); padding: 3px 10px; border-radius: 10px; font-size: 13px; }
+.inputs { display: flex; flex-direction: column; align-items: center; gap: 6px; margin-top: 10px; min-height: 66px; }
+#input-buttons { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
+#input-buttons button { background: #1d3440; border: 1px solid var(--accent); color: var(--accent); border-radius: 8px;
+                        padding: 7px 14px; cursor: pointer; }
+#input-buttons button:disabled { opacity: .5; cursor: default; }
 .views { display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; margin-top: 8px; }
 figure { margin: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 6px; }
 figure canvas { display: block; width: min(520px, 42vw); height: auto; }
@@ -85,6 +90,8 @@ select { background: var(--panel2); color: var(--fg); border: 1px solid var(--li
   .list .item { padding: 9px 8px; }
   .display-wrap { padding: 6px; border-radius: 12px; }
   #display { width: calc(100vw - 36px); max-height: 30dvh; object-fit: contain; }
+  .inputs { margin-top: 14px; }
+  #input-buttons button { padding: 9px 12px; }
   .views { gap: 6px; flex-wrap: nowrap; margin-top: 4px; }
   figure { padding: 3px; }
   figure canvas { width: calc(50vw - 20px); }

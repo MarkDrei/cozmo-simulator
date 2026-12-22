@@ -5,7 +5,7 @@ Cozmo simulator web server.
     python -m simulator.server            # serves on 0.0.0.0:3000 (HOST/PORT environment variables)
 
 Needs the Cozmo resources (pycozmo_resources download, or PYCOZMO_DIR pointing at a directory that contains
-them in assets/).
+them in assets/). SIM_CONTENT is a directory with extra sequence scripts and voice recordings, see catalog.py.
 
 """
 
@@ -19,11 +19,10 @@ import os
 import pathlib
 import time
 import traceback
-from functools import lru_cache
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from .catalog import Catalog
 from .timeline import Timeline
@@ -35,11 +34,13 @@ logger = logging.getLogger("simulator")
 catalog: Catalog | None = None
 
 
-@lru_cache(maxsize=256)
-def cached_clip_json(name: str) -> bytes | None:
-    assert catalog is not None
-    timeline = catalog.clip_timeline(name)
-    return encode(timeline.to_json()) if timeline else None
+def parse_events(values: list[str]) -> list[tuple[float, str]]:
+    """ Parse the inputs of a sequence, "<time in ms>:<event>" each. """
+    events = []
+    for value in values:
+        t, _, name = value.partition(":")
+        events.append((float(t), name))
+    return events
 
 
 def encode(obj: Any) -> bytes:
@@ -72,9 +73,17 @@ class Handler(BaseHTTPRequestHandler):
     def _timeline(self, timeline: Timeline | None) -> None:
         self._json(encode(timeline.to_json()) if timeline else None)
 
+    def _wav(self, wav: bytes | None) -> None:
+        if wav is None:
+            self._send(HTTPStatus.NOT_FOUND, b"no audio", "text/plain")
+        else:
+            self._send(HTTPStatus.OK, wav, "audio/wav")
+
     def do_GET(self) -> None:   # noqa: N802 - http.server API
         assert catalog is not None
-        path = unquote(urlparse(self.path).path)
+        url = urlparse(self.path)
+        path, query = unquote(url.path), parse_qs(url.query)
+        seed = int(query["seed"][0]) if "seed" in query else None
         try:
             if path == "/healthz":
                 self._send(HTTPStatus.OK, b"ok", "text/plain")
@@ -82,13 +91,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(encode(catalog.to_json()))
             elif path.startswith("/api/clip/") and path.endswith("/audio.wav"):
                 name = path[len("/api/clip/"):-len("/audio.wav")]
-                wav = catalog.clip_audio(name)
-                if wav is None:
-                    self._send(HTTPStatus.NOT_FOUND, b"no audio", "text/plain")
-                else:
-                    self._send(HTTPStatus.OK, wav, "audio/wav")
+                self._wav(catalog.clip_audio(name, seed))
+            elif path.startswith("/api/voice/") and path.endswith(".wav"):
+                self._wav(catalog.voice_audio(path[len("/api/voice/"):-len(".wav")]))
             elif path.startswith("/api/clip/"):
-                self._json(cached_clip_json(path[len("/api/clip/"):]))
+                self._timeline(catalog.clip_timeline(path[len("/api/clip/"):]))
             elif path.startswith("/api/expression/"):
                 self._timeline(catalog.expression_timeline(path[len("/api/expression/"):]))
             elif path.startswith("/api/group/"):
@@ -96,7 +103,8 @@ class Handler(BaseHTTPRequestHandler):
             elif path.startswith("/api/sequence/"):
                 if os.environ.get("SIM_RELOAD"):
                     catalog.reload_sequences()
-                self._timeline(catalog.sequence_timeline(path[len("/api/sequence/"):]))
+                self._timeline(catalog.sequence_timeline(path[len("/api/sequence/"):],
+                                                         parse_events(query.get("event", [])), seed))
             else:
                 self._static(path)
         except Exception as e:   # noqa: E722 - report errors (e.g. in sequence scripts) to the browser
@@ -121,9 +129,9 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     start = time.perf_counter()
     catalog = Catalog()
-    logger.info("Loaded %d clips, %d groups, %d sequences in %.1f s (audio: %s).", len(catalog.clips),
-                len(catalog.groups), len(catalog.sequences), time.perf_counter() - start,
-                "on" if catalog.mixer else "off")
+    logger.info("Loaded %d clips, %d groups, %d sequences, %d voice recordings in %.1f s (audio: %s).",
+                len(catalog.clips), len(catalog.groups), len(catalog.sequences), len(catalog.voices.files),
+                time.perf_counter() - start, "on" if catalog.mixer else "off")
     host = os.environ.get("HOST", "0.0.0.0")
     port = int(os.environ.get("PORT", "3000"))
     server = ThreadingHTTPServer((host, port), Handler)

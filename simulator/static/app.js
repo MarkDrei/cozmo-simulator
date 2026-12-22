@@ -11,11 +11,14 @@ const app = {
   catalog: null,
   tab: "clips",
   selected: null,       // {kind, id}
-  timeline: null,       // {name, fps, duration_ms, faces: [Uint8Array], frames, cues, audio}
+  timeline: null,       // {name, fps, duration_ms, faces: [Uint8Array], frames, cues, audio, inputs, postures}
+  run: null,            // sequences: {seed, events: [[ms, name]]}, what the timeline was requested with
+  busy: false,          // waiting for the timeline after an input
   playing: false,
   t: 0,
   idleFace: null,
-  live: { face: null, head: 0, lift: MIN_LIFT, lights: Array(5).fill("#000000"), wheels: [0, 0] },
+  live: { face: null, head: 0, lift: MIN_LIFT, lights: Array(5).fill("#000000"), wheels: [0, 0],
+          posture: "standing", raise: 0, tilt: 0 },
   manual: { head: 0, lift: MIN_LIFT, lights: "#000000", drive: new Set() },
   pose: { x: 0, y: 0, theta: Math.PI / 2, trail: [] },
   audio: { ctx: null, cache: new Map(), sources: [], session: 0 },
@@ -100,8 +103,10 @@ function renderList() {
       count++;
     }
   } else if (app.tab === "sequences") {
-    for (const s of app.catalog.sequences) {
+    let category = null;
+    for (const s of [...app.catalog.sequences].sort((a, b) => a.category.localeCompare(b.category))) {
       if (!match(s.title) && !match(s.id)) continue;
+      if (s.category !== category) header(category = s.category);
       add("sequence", s.id, s.title, "", s.description);
       count++;
     }
@@ -111,14 +116,27 @@ function renderList() {
 
 const isMobile = () => window.matchMedia("(max-width: 900px)").matches;
 
+function timelineUrl(kind, id) {
+  const url = `/api/${kind}/${encodeURIComponent(id)}`;
+  if (!app.run) return url;
+  return `${url}?seed=${app.run.seed}` +
+    app.run.events.map(([t, name]) => `&event=${encodeURIComponent(`${t}:${name}`)}`).join("");
+}
+
+let selection = 0;      // counts selections, so that late answers for an earlier one are dropped
+
 async function select(kind, id, fromUser = true) {
+  const current = ++selection;
+  app.busy = false;
+  app.run = kind === "sequence" ? { seed: Math.floor(Math.random() * 2 ** 30), events: [] } : null;
   app.selected = { kind, id };
   location.hash = `${kind}/${encodeURIComponent(id)}`;
   renderList();
   $("title").textContent = id;
   $("meta").textContent = "lädt …";
   try {
-    const tl = decodeTimeline(await getJSON(`/api/${kind}/${encodeURIComponent(id)}`));
+    const tl = decodeTimeline(await getJSON(timelineUrl(kind, id)));
+    if (current !== selection) return;
     app.timeline = tl;
     let meta = `${fmtS(tl.duration_ms)} · ${tl.frames.length} Frames`;
     if (kind === "group") {
@@ -136,8 +154,65 @@ async function select(kind, id, fromUser = true) {
     if (kind !== "group" && kind !== "sequence") resetPoseIfFar();
     play();
   } catch (e) {
+    if (current === selection) $("meta").textContent = "Fehler: " + e.message;
+  }
+}
+
+// ---------- Inputs of a sequence ----------
+
+function currentInput() {
+  const tl = app.timeline;
+  return tl && tl.inputs.find(([start, end]) => start <= app.t && app.t < end);
+}
+
+// Something happens to the robot now: get the timeline again with this event. Up to now it stays the same.
+async function sendInput(name) {
+  if (app.busy || !currentInput()) return;
+  const current = selection, t = Math.round(app.t);
+  const events = [...app.run.events.filter(([time]) => time < t), [t, name]];
+  const before = app.run;
+  app.busy = true;
+  app.run = { seed: before.seed, events };
+  stopAudio();
+  try {
+    const tl = decodeTimeline(await getJSON(timelineUrl(app.selected.kind, app.selected.id)));
+    if (current !== selection) return;
+    app.timeline = tl;
+    $("scrub").max = Math.max(1, tl.duration_ms);
+    $("meta").textContent = `${fmtS(tl.duration_ms)} · ${tl.frames.length} Frames`;
+    app.busy = false;
+    play();
+  } catch (e) {
+    if (current !== selection) return;
+    app.run = before;
+    app.busy = false;
     $("meta").textContent = "Fehler: " + e.message;
   }
+}
+
+let shownInput = null;
+function updateInputs() {
+  const tl = app.timeline;
+  $("inputs").hidden = !tl || !tl.inputs.length;
+  const input = currentInput() || null;
+  if (input !== shownInput) {
+    shownInput = input;
+    $("input-buttons").innerHTML = "";
+    for (const [name, label] of input ? Object.entries(input[2]) : []) {
+      const b = document.createElement("button");
+      b.textContent = label;
+      b.onclick = () => { audioCtx(); sendInput(name); };
+      $("input-buttons").appendChild(b);
+    }
+  }
+  for (const b of $("input-buttons").children) b.disabled = app.busy;
+  $("inputs-hint").textContent = input ? `Cozmo wartet noch ${Math.ceil((input[1] - app.t) / 1000)} s auf dich` : "";
+}
+
+function currentPosture() {
+  let posture = "standing";
+  for (const [t, p] of app.timeline ? app.timeline.postures : []) { if (t <= app.t) posture = p; else break; }
+  return posture;
 }
 
 // ---------- Playback ----------
@@ -206,26 +281,28 @@ function stopAudio() {
   app.audio.sources = [];
 }
 
-function loadBuffer(name) {
-  if (!app.audio.cache.has(name)) {
-    const p = fetch(`/api/clip/${encodeURIComponent(name)}/audio.wav`)
+const MAX_BUFFERS = 60;
+function loadBuffer(url) {
+  if (!app.audio.cache.has(url)) {
+    const p = fetch(url)
       .then((r) => { if (!r.ok) throw new Error("no audio"); return r.arrayBuffer(); })
       .then((buf) => audioCtx().decodeAudioData(buf))
       .catch(() => null);
-    app.audio.cache.set(name, p);
+    app.audio.cache.set(url, p);
+    if (app.audio.cache.size > MAX_BUFFERS) app.audio.cache.delete(app.audio.cache.keys().next().value);
   }
-  return app.audio.cache.get(name);
+  return app.audio.cache.get(url);
 }
 
 function scheduleAudio() {
   stopAudio();
   const tl = app.timeline;
-  if (!tl || !$("sound").checked || !app.catalog.audio || !tl.audio.length) return;
+  if (!tl || !$("sound").checked || !tl.audio.length) return;
   const session = app.audio.session;
   const rate = parseFloat($("rate").value);
   const ctx = audioCtx();
-  for (const [cueT, name] of tl.audio) {
-    loadBuffer(name).then((buffer) => {
+  for (const [cueT, url] of tl.audio) {
+    loadBuffer(url).then((buffer) => {
       if (!buffer || session !== app.audio.session || !app.playing) return;
       const now = app.t;  // timeline time when the buffer is ready
       const src = ctx.createBufferSource();
@@ -318,6 +395,11 @@ function drawSide() {
   // Contact shadow.
   ctx.fillStyle = "rgba(0,0,0,0.45)";
   ctx.beginPath(); ctx.ellipse(0, 0, 44, 2.2, 0, 0, 2 * Math.PI); ctx.fill();
+
+  // Held in a hand, or lying on its back with the face up.
+  const shake = app.live.posture === "shaken" && app.playing ? Math.sin(app.t / 30) : 0;
+  ctx.translate(35 * app.live.tilt + 5 * shake, app.live.raise + 37 * app.live.tilt);
+  ctx.rotate(app.live.tilt * Math.PI / 2 + 0.08 * shake);
 
   // Body shell: rounded back, flat top, front hidden under the head.
   ctx.beginPath();
@@ -540,7 +622,9 @@ let lastPerf = performance.now();
 function tick(now) {
   const dt = Math.min(100, now - lastPerf);
   lastPerf = now;
-  if (app.playing && app.timeline) {
+  if (app.busy) {
+    // Hold still until the timeline with the input is there.
+  } else if (app.playing && app.timeline) {
     const rate = parseFloat($("rate").value);
     app.t += dt * rate;
     if (app.t >= app.timeline.duration_ms) {
@@ -557,10 +641,15 @@ function tick(now) {
     app.live.wheels = driveWheels();
     integratePose(dt);
   }
+  app.live.posture = currentPosture();
+  const up = app.live.posture === "held" || app.live.posture === "shaken";
+  app.live.raise = approach(app.live.raise, up ? 14 : 0, 60 * dt / 1000);
+  app.live.tilt = approach(app.live.tilt, app.live.posture === "on_back" ? 1 : 0, 2.5 * dt / 1000);
   drawDisplay();
   drawSide();
   drawFloor();
   updateReadout();
+  updateInputs();
   requestAnimationFrame(tick);
 }
 
@@ -597,7 +686,12 @@ function setupControls() {
   });
   $("search").oninput = renderList;
   $("play").onclick = () => { audioCtx(); app.playing ? pause() : play(); };
-  $("replay").onclick = () => { audioCtx(); seek(0); play(); };
+  $("replay").onclick = () => {
+    audioCtx();
+    // A sequence with inputs starts over without them.
+    if (app.timeline && app.timeline.inputs.length) select(app.selected.kind, app.selected.id);
+    else { seek(0); play(); }
+  };
   $("scrub").oninput = () => seek(parseFloat($("scrub").value));
   $("rate").onchange = () => { if (app.playing) scheduleAudio(); };
   $("sound").onchange = () => { if (app.playing) scheduleAudio(); else stopAudio(); };
