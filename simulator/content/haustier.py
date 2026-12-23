@@ -40,7 +40,9 @@ class Pet:
         self.robot.perform(lambda sim: (sim.show_expression(expression, 1.0), sim.show_expression("Neutral", 0.1)))
 
     def state(self):
-        return {"meters": {"Freude": self.joy}, "active": ["lift"] if self.held else []}
+        idea = "" if self.robot.performing else f"in {self.next_idea / 30:.0f} s"
+        return {"meters": {"Freude": self.joy}, "facts": [["Eigener Einfall", idea]],
+                "active": ["lift"] if self.held else []}
 
 
 def create(robot):

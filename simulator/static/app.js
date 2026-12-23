@@ -301,16 +301,25 @@ function buildLivePanel(script) {
     d.append(h, row);
     groups.appendChild(d);
   });
-  $("live-meters").innerHTML = $("live-log").innerHTML = "";
+  $("live-meters").innerHTML = $("live-log").innerHTML = $("live-facts").innerHTML = "";
+  $("live-thoughts").hidden = true;
+  delete $("live-log").dataset.shown;
 }
 
 function updateLivePanel() {
-  const { active = [], colors = {}, meters = {}, log = [] } = app.session.state;
+  const { active = [], colors = {}, meters = {}, facts = [], log = [] } = app.session.state;
   for (const b of $("live-inputs").querySelectorAll("button")) {
     b.classList.toggle("on", active.includes(b.dataset.input));
     b.style.background = colors[b.dataset.input] || "";
     b.style.color = colors[b.dataset.input] ? "#000" : "";
   }
+  $("live-thoughts").hidden = !facts.length;
+  $("live-facts").replaceChildren(...facts.flatMap(([name, value]) => {
+    const dt = document.createElement("dt"), dd = document.createElement("dd");
+    dt.textContent = name;
+    dd.textContent = value || "–";
+    return [dt, dd];
+  }));
   $("live-meters").replaceChildren(...Object.entries(meters).map(([name, value]) => {
     const el = document.createElement("label"), m = document.createElement("meter");
     m.value = value;

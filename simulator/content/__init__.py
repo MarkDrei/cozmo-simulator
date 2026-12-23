@@ -27,6 +27,7 @@ Live scripts have create(robot) instead of run(robot): a behavior that runs on a
 haustier.py. robot is a simulator.live.LiveRobot. create() returns an object with
     step(inputs)    called 30 times per second with the names of the buttons pressed since; must not block
     state()         optional, shown by the browser, all entries optional: {"status": text, "meters": {label: 0..1},
+                    "facts": [[label, text]], what goes on inside, always the same rows, the last one may be long,
                     "log": [[time, kind, text]], "active": [inputs that are switched on], "colors": {input: "#rrggbb"},
                     "table": [length, width] in mm, draws the edge of a table}
 INPUTS = [[group, [[name, label], ...]], ...] are the buttons. sound(name) -> (samples, sample rate) is optional and
