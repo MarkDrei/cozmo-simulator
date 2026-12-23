@@ -31,6 +31,7 @@ from pycozmo import anim, anim_audio, anim_encoder, anim_renderer, audio
 from pycozmo.audiokinetic.resolver import EventResolver
 
 from . import content
+from .live import LiveRobot, Session, Sessions, sound_track
 from .timeline import SimRobot, Timeline, clip_timeline, expression_names, expression_timeline
 from .voices import Voices
 
@@ -79,6 +80,8 @@ class Catalog:
                        anim.load_animation_groups(str(pycozmo.util.get_cozmo_asset_dir())).items()
                        if any(m.name in self.clips for m in group.members)}
         self.sequences: dict[str, ModuleType] = {}
+        self.live: dict[str, ModuleType] = {}
+        self.sessions = Sessions()
         self.reload_sequences()
         # Most sounds are WWise Vorbis, which needs the codebooks from "pycozmo_resources download".
         self.mixer: anim_audio.AnimAudioMixer | None = None
@@ -88,10 +91,12 @@ class Catalog:
             logger.warning("WWise Vorbis codebooks not found, sound is off. Run 'pycozmo_resources download'.")
 
     def reload_sequences(self) -> None:
-        self.sequences = load_sequences(content)
+        scripts = load_scripts(content)
         if self.extra_dir.is_dir():
             self.voices = Voices(self.extra_dir / "voices")
-            self.sequences.update(load_sequences(extra_package(self.extra_dir)))
+            scripts.update(load_scripts(extra_package(self.extra_dir)))
+        self.sequences = {sid: m for sid, m in scripts.items() if hasattr(m, "run")}
+        self.live = {sid: m for sid, m in scripts.items() if hasattr(m, "create")}
 
     def clip(self, name: str) -> anim_encoder.AnimClip | None:
         info = self.clips.get(name)
@@ -120,9 +125,8 @@ class Catalog:
             "groups": [{"name": name, "members": sorted({m.name for m in g.members if m.name in self.clips})}
                        for name, g in sorted(self.groups.items())],
             "expressions": expression_names(),
-            "sequences": [{"id": sid, "title": getattr(m, "TITLE", sid), "description": getattr(m, "DESCRIPTION", ""),
-                           "category": getattr(m, "CATEGORY", "Beispiele")}
-                          for sid, m in sorted(self.sequences.items())],
+            "sequences": [describe(sid, m) for sid, m in sorted(self.sequences.items())],
+            "live": [{**describe(sid, m), "inputs": getattr(m, "INPUTS", [])} for sid, m in sorted(self.live.items())],
             "audio": self.mixer is not None,
         }
 
@@ -145,11 +149,29 @@ class Catalog:
         module = self.sequences.get(sid)
         if module is None:
             return None
-        sim = SimRobot(self.clip, lambda name: self.group_member(name, sim.rng), self.face_anim_dir,
-                       name=getattr(module, "TITLE", sid), sound_lookup=self.sound_ms, voices=self.voices,
-                       events=events, seed=seed)
+        sim = self._sim_robot(getattr(module, "TITLE", sid), events, seed)
         module.run(sim)
         return sim.timeline
+
+    def _sim_robot(self, name: str, events: Sequence[tuple[float, str]] = (), seed: int | None = None) -> SimRobot:
+        sim = SimRobot(self.clip, lambda group: self.group_member(group, sim.rng), self.face_anim_dir, name=name,
+                       sound_lookup=self.sound_ms, voices=self.voices, events=events, seed=seed)
+        return sim
+
+    # --- Live scripts ---
+
+    def start_live(self, sid: str) -> str | None:
+        """ Start a live script and return the key of its session. """
+        module = self.live.get(sid)
+        if module is None:
+            return None
+        return self.sessions.add(Session(module, LiveRobot(lambda: self._sim_robot(sid))))
+
+    def live_audio(self, sid: str, name: str) -> bytes | None:
+        """ WAV file of a sound that a live script makes itself. """
+        module = self.live.get(sid)
+        track = sound_track(module.sound(name)) if module is not None and hasattr(module, "sound") else None
+        return to_wav(*track) if track else None
 
     # --- Audio ---
 
@@ -184,22 +206,27 @@ def extra_package(directory: pathlib.Path) -> ModuleType:
     return package
 
 
-def load_sequences(package: ModuleType) -> dict[str, ModuleType]:
-    """ Import (again) the modules of a package and return those with a run() function. """
+def describe(sid: str, module: ModuleType) -> dict[str, Any]:
+    return {"id": sid, "title": getattr(module, "TITLE", sid), "description": getattr(module, "DESCRIPTION", ""),
+            "category": getattr(module, "CATEGORY", "Beispiele")}
+
+
+def load_scripts(package: ModuleType) -> dict[str, ModuleType]:
+    """ Import (again) the modules of a package and return the scripts: those with run() or create(). """
     importlib.invalidate_caches()
     names = [f"{package.__name__}.{info.name}" for info in pkgutil.iter_modules(package.__path__)]
     for name in names:
         sys.modules.pop(name, None)
-    sequences = {}
+    scripts = {}
     for name in names:
         try:
             module = importlib.import_module(name)
         except Exception:   # one broken script must not take the simulator down
-            logger.exception("Failed to load sequence script %s.", name)
+            logger.exception("Failed to load script %s.", name)
             continue
-        if hasattr(module, "run"):
-            sequences[name.rpartition(".")[2]] = module
-    return sequences
+        if hasattr(module, "run") or hasattr(module, "create"):
+            scripts[name.rpartition(".")[2]] = module
+    return scripts
 
 
 def to_wav(track: np.ndarray, sample_rate: int) -> bytes:

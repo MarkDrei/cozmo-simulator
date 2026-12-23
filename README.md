@@ -57,6 +57,13 @@ Sequences can be interactive: `robot.wait_for({"bump": "Fist bump"}, seconds=5)`
 and returns `"bump"` or `None`. A script runs again from the start for each input, so it must take random picks from
 `robot.rng` and must not keep state between runs.
 
+### Live scripts
+
+A script with `create(robot)` instead of `run(robot)` shows up in the "Live" tab: a behavior without an end that takes
+inputs at any time, e.g. a pet with moods. `simulator/content/haustier.py` is a small example, the interface is described
+in `simulator/content/__init__.py`. The script runs on the server, but only as far as the browser asks for, about half a
+second ahead of what it shows. Sessions that nobody uses for 30 minutes are dropped.
+
 ### Extra content and voice recordings
 
 Scripts and recordings that should not be in this repository go into the directory `SIM_CONTENT` (default:
@@ -80,6 +87,9 @@ The scripts run as part of the server: only use ones you trust.
 | `/api/group/<name>` | timeline of a random group member |
 | `/api/expression/<name>` | timeline blending into an expression |
 | `/api/sequence/<id>?seed=<n>&event=<ms>:<name>` | timeline of a sequence script, with the inputs so far |
+| `POST /api/live/<id>` | start a live script, returns `{"session": key}` |
+| `POST /api/session/<key>` | run it on: `{"n": request number, "frames": count, "inputs": [name]}` returns a timeline |
+| `/api/live/<id>/sound/<name>.wav` | sound that a live script makes itself |
 | `/healthz` | `ok` |
 
 A timeline has `fps`, `duration_ms`, `faces` (base64, packed 128x32 bitmaps as sent to the robot), `frames`

@@ -34,6 +34,20 @@ aside { border-right: 1px solid var(--line); display: flex; flex-direction: colu
 .list .item .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list .desc { color: var(--muted); font-size: 12px; padding: 0 8px 6px; }
 .list .empty { color: var(--muted); padding: 10px; }
+.list.short { flex: none; max-height: 40%; }
+.live-panel { flex: 1; overflow-y: auto; padding: 0 12px 12px; border-top: 1px solid var(--line); }
+.live-panel summary { cursor: pointer; padding: 10px 0 6px; font-weight: 600; }
+.live-panel .row { display: flex; flex-wrap: wrap; gap: 6px; }
+.live-panel button { background: var(--panel2); border: 1px solid var(--line); color: var(--fg); border-radius: 8px;
+                     padding: 7px 10px; cursor: pointer; font-size: 13px; touch-action: manipulation; }
+.live-panel button:hover { border-color: var(--muted); }
+.live-panel button:active, .live-panel button.on { border-color: var(--accent); color: var(--accent); }
+#live-meters { display: flex; gap: 12px; margin-top: 14px; }
+#live-meters label { flex: 1; color: var(--muted); font-size: 12px; }
+#live-meters meter { display: block; width: 100%; }
+#live-log { list-style: none; margin: 12px 0 0; padding: 0; font-size: 13px; }
+#live-log li { padding: 4px 0; border-top: 1px solid var(--line); }
+#live-log b { color: var(--muted); font-weight: 500; }
 .control { padding: 10px 14px; display: flex; flex-direction: column; gap: 14px; overflow-y: auto; }
 .control label { display: flex; flex-direction: column; gap: 4px; }
 .control output { color: var(--accent); }
@@ -56,6 +70,7 @@ button { font: inherit; }
 #input-buttons button { background: #1d3440; border: 1px solid var(--accent); color: var(--accent); border-radius: 8px;
                         padding: 7px 14px; cursor: pointer; }
 #input-buttons button:disabled { opacity: .5; cursor: default; }
+.inputs.live { min-height: 20px; }
 .views { display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; margin-top: 8px; }
 figure { margin: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 6px; }
 figure canvas { display: block; width: min(520px, 42vw); height: auto; }
@@ -84,8 +99,11 @@ select { background: var(--panel2); color: var(--fg); border: 1px solid var(--li
   main { display: flex; flex-direction: column; overflow-y: auto; }
   #stage { order: 1; flex: none; overflow: visible; padding: 8px 10px 6px; gap: 6px; }
   aside { order: 2; flex: 1 0 260px; min-height: 260px; border-right: none; border-top: 1px solid var(--line); }
-  #tabs { grid-template-columns: repeat(5, 1fr); gap: 3px; padding: 6px 8px; }
-  #tabs button { font-size: 12px; padding: 7px 2px; }
+  #tabs { display: flex; gap: 3px; padding: 6px 8px; }
+  #tabs button { flex: 1 1 auto; font-size: 11px; padding: 8px 2px; }
+  .live-panel button { padding: 9px 11px; }
+  .list.short { max-height: none; }
+  .list.short .desc { display: none; }
   #search-wrap { padding: 0 8px 6px; }
   .list .item { padding: 9px 8px; }
   .display-wrap { padding: 6px; border-radius: 12px; }

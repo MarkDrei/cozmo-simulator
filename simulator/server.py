@@ -29,6 +29,7 @@ from .timeline import Timeline
 
 
 STATIC_DIR = pathlib.Path(__file__).parent / "static"
+MAX_BODY = 10_000
 logger = logging.getLogger("simulator")
 
 catalog: Catalog | None = None
@@ -94,6 +95,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._wav(catalog.clip_audio(name, seed))
             elif path.startswith("/api/voice/") and path.endswith(".wav"):
                 self._wav(catalog.voice_audio(path[len("/api/voice/"):-len(".wav")]))
+            elif path.startswith("/api/live/") and path.endswith(".wav"):
+                sid, _, name = path[len("/api/live/"):-len(".wav")].partition("/sound/")
+                self._wav(catalog.live_audio(sid, name))
             elif path.startswith("/api/clip/"):
                 self._timeline(catalog.clip_timeline(path[len("/api/clip/"):]))
             elif path.startswith("/api/expression/"):
@@ -112,6 +116,34 @@ class Handler(BaseHTTPRequestHandler):
             body = json.dumps({"error": f"{type(e).__name__}: {e}"}).encode("utf-8")
             self._send(HTTPStatus.INTERNAL_SERVER_ERROR, body, "application/json")
 
+    def do_POST(self) -> None:   # noqa: N802 - http.server API
+        """
+        /api/live/<script>             start a live script -> {"session": key}
+        /api/session/<key>             {"n": number of the request, "frames": count, "inputs": [name]} -> timeline
+        """
+        assert catalog is not None
+        path = unquote(urlparse(self.path).path)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > MAX_BODY:
+                self._send(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, b"{}", "application/json")
+                return
+            body = json.loads(self.rfile.read(length) or b"{}")
+            if path.startswith("/api/live/"):
+                if os.environ.get("SIM_RELOAD"):
+                    catalog.reload_sequences()
+                key = catalog.start_live(path[len("/api/live/"):])
+                self._json(encode({"session": key}) if key else None)
+            else:
+                session = catalog.sessions.get(path.removeprefix("/api/session/"))
+                self._json(encode(session.advance(int(body["n"]), int(body["frames"]),
+                                                  [str(name) for name in body.get("inputs", [])[:20]]))
+                           if session else None)
+        except Exception as e:   # noqa: E722 - report errors in live scripts to the browser
+            logger.error(traceback.format_exc())
+            self._send(HTTPStatus.INTERNAL_SERVER_ERROR,
+                       json.dumps({"error": f"{type(e).__name__}: {e}"}).encode("utf-8"), "application/json")
+
     def _static(self, path: str) -> None:
         rel = "index.html" if path in ("", "/") else path.lstrip("/")
         fspec = (STATIC_DIR / rel).resolve()
@@ -129,8 +161,9 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     start = time.perf_counter()
     catalog = Catalog()
-    logger.info("Loaded %d clips, %d groups, %d sequences, %d voice recordings in %.1f s (audio: %s).",
-                len(catalog.clips), len(catalog.groups), len(catalog.sequences), len(catalog.voices.files),
+    logger.info("Loaded %d clips, %d groups, %d sequences, %d live scripts, %d voice recordings in %.1f s (audio: %s).",
+                len(catalog.clips), len(catalog.groups), len(catalog.sequences), len(catalog.live),
+                len(catalog.voices.files),
                 time.perf_counter() - start, "on" if catalog.mixer else "off")
     host = os.environ.get("HOST", "0.0.0.0")
     port = int(os.environ.get("PORT", "3000"))

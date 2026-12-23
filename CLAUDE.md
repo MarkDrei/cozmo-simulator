@@ -7,9 +7,11 @@ Browser-based simulator for the Anki/DDL Cozmo robot, built on pycozmo. See READ
   sound cues) and `SimRobot`, the command API for sequence scripts (follows `pycozmo.Client` where possible).
 - `simulator/catalog.py`: loads clips, animation groups, expressions and sequences; renders timelines and clip audio.
 - `simulator/voices.py`: voice recordings of the extra content (`SIM_CONTENT`), for `SimRobot.say()`.
+- `simulator/live.py`: live scripts (`create(robot)`): `LiveRobot`, sessions. The browser drives the time, so a session
+  has no thread; `advance()` returns the next piece of the timeline.
 - `simulator/server.py`: stdlib HTTP server (JSON API + static files), `HOST`/`PORT`, `SIM_RELOAD=1`.
 - `simulator/static/`: the web app (plain HTML/CSS/JS, canvas, WebAudio; no build step).
-- `simulator/content/`: sequence scripts, one module each with `run(robot)`; this is where new content goes.
+- `simulator/content/`: sequence scripts, one module each with `run(robot)` or `create(robot)`; this is where new content goes.
 - Inputs (`SimRobot.wait_for`): the browser requests the whole timeline again with the events so far. Everything
   before an event must stay identical, so random picks come from `robot.rng` only.
 - Private scripts and voice recordings stay out of this public repo; they go into `SIM_CONTENT` (see README).

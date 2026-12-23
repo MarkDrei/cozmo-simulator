@@ -8,7 +8,7 @@ import wave
 import numpy as np
 from pycozmo import anim_encoder, procedural_face, robot
 
-from simulator.catalog import extra_package, load_sequences
+from simulator.catalog import extra_package, load_scripts
 from simulator.server import parse_events
 from simulator.timeline import FPS, SimRobot, body_motion_to_wheels, clip_timeline, expression_timeline
 from simulator.voices import Voices
@@ -165,12 +165,12 @@ class TestExtraContent(unittest.TestCase):
         with self.assertRaises(ValueError):
             sim.say("scene/missing")
 
-    def test_load_sequences(self):
+    def test_load_scripts(self):
         (self.dir / "common.py").write_text("WAIT = 0.5\n")
         (self.dir / "nap.py").write_text("from .common import WAIT\n\n\ndef run(robot):\n    robot.wait(WAIT)\n")
         (self.dir / "broken.py").write_text("import does_not_exist\n")
         with self.assertLogs("simulator.catalog", "ERROR"):
-            sequences = load_sequences(extra_package(self.dir))
+            sequences = load_scripts(extra_package(self.dir))
         self.assertEqual(list(sequences), ["nap"])
         sim = SimRobot(lambda name: None)
         sequences["nap"].run(sim)

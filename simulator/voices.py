@@ -48,12 +48,17 @@ class Voices:
             rate = w.getframerate()
             samples = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2")
             mono = samples.reshape(-1, w.getnchannels()).mean(axis=1)
-        num_frames = max(1, -(-len(mono) * FPS // rate))
-        edges = np.arange(num_frames + 1) * rate // FPS
-        rms = np.array([np.sqrt(np.mean(chunk ** 2)) if len(chunk) else 0.0
-                        for chunk in (mono[a:b] for a, b in zip(edges, edges[1:]))])
-        loud = np.percentile(rms, 95)
-        if loud <= 0:
-            return np.zeros(num_frames)
-        level: np.ndarray = np.convolve(np.clip(rms / loud, 0, 1), [.25, .5, .25])[1:-1]
-        return level
+        return loudness(mono, rate)
+
+
+def loudness(samples: np.ndarray, rate: int) -> np.ndarray:
+    """ Smoothed loudness (0..1) of a sound, one value per frame. """
+    num_frames = max(1, -(-len(samples) * FPS // rate))
+    edges = np.arange(num_frames + 1) * rate // FPS
+    rms = np.array([np.sqrt(np.mean(chunk ** 2)) if len(chunk) else 0.0
+                    for chunk in (samples[a:b] for a, b in zip(edges, edges[1:]))])
+    loud = np.percentile(rms, 95)
+    if loud <= 0:
+        return np.zeros(num_frames)
+    level: np.ndarray = np.convolve(np.clip(rms / loud, 0, 1), [.25, .5, .25])[1:-1]
+    return level

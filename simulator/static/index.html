@@ -9,13 +9,14 @@
 <body>
 <header>
   <h1>Cozmo-Simulator</h1>
-  <span class="sub">Animationen, Gesichter und Sequenzen testen, ohne Roboter</span>
+  <span class="sub">Animationen, Gesichter, Sequenzen und Verhalten testen, ohne Roboter</span>
   <span id="status" class="status"></span>
 </header>
 <main>
   <aside>
     <nav id="tabs">
-      <button data-tab="clips" class="active">Animationen</button>
+      <button data-tab="live" class="active">Live</button>
+      <button data-tab="clips">Animationen</button>
       <button data-tab="groups">Gruppen</button>
       <button data-tab="expressions">Gesichter</button>
       <button data-tab="sequences">Sequenzen</button>
@@ -23,6 +24,11 @@
     </nav>
     <div id="search-wrap"><input id="search" type="search" placeholder="Suchen, z. B. happy, bored, dizzy …" autocomplete="off"></div>
     <div id="list" class="list"></div>
+    <div id="live-panel" class="live-panel" hidden>
+      <div id="live-inputs"></div>
+      <div id="live-meters"></div>
+      <ol id="live-log" aria-label="Was Cozmo versteht und sagt"></ol>
+    </div>
     <div id="control" class="control" hidden>
       <label>Kopf <output id="head-val"></output><input id="head" type="range" min="-25" max="44.5" step="0.5" value="0"></label>
       <label>Hebearm <output id="lift-val"></output><input id="lift" type="range" min="32" max="92" step="1" value="32"></label>

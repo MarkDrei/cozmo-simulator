@@ -9,10 +9,11 @@ const $ = (id) => document.getElementById(id);
 
 const app = {
   catalog: null,
-  tab: "clips",
+  tab: "live",
   selected: null,       // {kind, id}
   timeline: null,       // {name, fps, duration_ms, faces: [Uint8Array], frames, cues, audio, inputs, postures}
   run: null,            // sequences: {seed, events: [[ms, name]]}, what the timeline was requested with
+  session: null,        // live scripts, see startLive()
   busy: false,          // waiting for the timeline after an input
   playing: false,
   t: 0,
@@ -48,8 +49,10 @@ function renderList() {
   const match = (s) => !q || s.toLowerCase().includes(q);
   list.innerHTML = "";
   $("control").hidden = app.tab !== "control";
+  $("live-panel").hidden = app.tab !== "live" || !app.session;
+  list.classList.toggle("short", app.tab === "live" && !!app.session);
   list.hidden = app.tab === "control";
-  $("search-wrap").hidden = app.tab === "control";
+  $("search-wrap").hidden = app.tab === "control" || app.tab === "live";
   if (!app.catalog || app.tab === "control") return;
 
   const add = (kind, id, label, detail, desc) => {
@@ -76,7 +79,13 @@ function renderList() {
   };
 
   let count = 0;
-  if (app.tab === "clips") {
+  if (app.tab === "live") {
+    for (const s of [...app.catalog.live].sort((a, b) => b.inputs.length - a.inputs.length)) {
+      if (!match(s.title) && !match(s.id)) continue;
+      add("live", s.id, s.title, "", s.description);
+      count++;
+    }
+  } else if (app.tab === "clips") {
     const byCat = new Map();
     for (const c of app.catalog.clips) {
       if (!match(c.name)) continue;
@@ -128,13 +137,20 @@ let selection = 0;      // counts selections, so that late answers for an earlie
 async function select(kind, id, fromUser = true) {
   const current = ++selection;
   app.busy = false;
+  app.session = null;
+  stopAudio();
   app.run = kind === "sequence" ? { seed: Math.floor(Math.random() * 2 ** 30), events: [] } : null;
   app.selected = { kind, id };
   location.hash = `${kind}/${encodeURIComponent(id)}`;
+  $("scrub").disabled = $("loop").disabled = kind === "live";
   renderList();
   $("title").textContent = id;
   $("meta").textContent = "lädt …";
   try {
+    if (kind === "live") {
+      await startLive(id, current);
+      return;
+    }
     const tl = decodeTimeline(await getJSON(timelineUrl(kind, id)));
     if (current !== selection) return;
     app.timeline = tl;
@@ -156,6 +172,160 @@ async function select(kind, id, fromUser = true) {
   } catch (e) {
     if (current === selection) $("meta").textContent = "Fehler: " + e.message;
   }
+}
+
+// ---------- Live scripts ----------
+
+// A live script runs on the server, but only as far as the browser asks for: a little ahead of what is shown.
+const LIVE_LEAD = 450, LIVE_CHUNK = 9;      // ms, frames
+const LIVE_KEEP = 60000;                    // ms of the past, for the time display and sounds that go on
+
+async function post(url, body) {
+  const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const answer = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(answer.error || `${res.status} ${res.statusText}`), { status: res.status });
+  return answer;
+}
+
+async function startLive(id, current) {
+  const script = app.catalog.live.find((s) => s.id === id);
+  if (!script) throw new Error("gibt es nicht");
+  const { session } = await post(`/api/live/${encodeURIComponent(id)}`, {});
+  if (current !== selection) return;
+  app.session = { key: session, script, n: 0, pending: [], request: null, retryAt: 0, state: {}, poses: [], past: 0 };
+  app.timeline = { name: id, fps: 30, duration_ms: 0, faces: [], frames: [], cues: [], audio: [], inputs: [], postures: [] };
+  app.t = 0;
+  resetPose();
+  buildLivePanel(script);
+  renderList();
+  $("title").textContent = script.title;
+  $("meta").textContent = "läuft live";
+  play();
+}
+
+// Get the next piece of the timeline if it is needed soon.
+async function pumpLive() {
+  const s = app.session, rate = parseFloat($("rate").value);
+  if (s.fetching || performance.now() < s.retryAt || app.timeline.duration_ms - app.t > LIVE_LEAD * Math.max(1, rate)) return;
+  s.fetching = true;
+  // A failed request is repeated as it was: the server may have answered it.
+  s.request = s.request || { n: s.n, frames: Math.round(LIVE_CHUNK * Math.max(1, rate)), inputs: s.pending.splice(0, 20) };
+  try {
+    const tl = decodeTimeline(await post(`/api/session/${s.key}`, s.request));
+    if (s !== app.session) return;
+    s.request = null;
+    s.n++;
+    appendLive(tl);
+    $("meta").textContent = "läuft live";
+  } catch (e) {
+    if (s !== app.session) return;
+    if (e.status === 404) {                 // forgotten by the server, e.g. after an update
+      select("live", s.script.id);
+      return;
+    }
+    $("meta").textContent = "Fehler: " + e.message;
+    s.retryAt = performance.now() + 1500;
+  } finally {
+    s.fetching = false;
+  }
+}
+
+function appendLive(tl) {
+  const all = app.timeline, s = app.session, start = all.duration_ms;
+  for (const f of tl.frames) all.frames.push([tl.faces[f[0]], ...f.slice(1)]);
+  all.duration_ms = all.frames.length * 1000 / all.fps;
+  all.cues.push(...tl.cues.map(([t, text]) => [start + t, text]));
+  all.postures.push(...tl.postures.map(([t, p]) => [start + t, p]));
+  if (tl.pose) s.poses.push([all.duration_ms, tl.pose]);
+  for (const [t, url] of tl.audio) {
+    const cue = [start + t, url];
+    if (url === null) {
+      for (const c of all.audio) if (c[2] === undefined) endCue(c, cue[0]);
+    } else {
+      all.audio.push(cue);
+      if (app.playing) playCue(cue);
+    }
+  }
+  s.state = tl.state;
+  updateLivePanel();
+  if (app.t > LIVE_KEEP) forgetLive(Math.floor((app.t - LIVE_KEEP / 2) * all.fps / 1000));
+}
+
+function forgetLive(frames) {
+  const all = app.timeline, ms = frames * 1000 / all.fps;
+  const shift = (list) => list.map(([t, ...rest]) => [t - ms, ...rest]);
+  // What was said or done last still holds.
+  const current = (list) => { const l = shift(list), i = l.findLastIndex(([t]) => t <= 0); return l.slice(Math.max(0, i)); };
+  all.frames.splice(0, frames);
+  all.duration_ms -= ms;
+  app.t -= ms;
+  app.session.past += ms;
+  all.cues = current(all.cues);
+  all.postures = current(all.postures);
+  for (const c of all.audio) { c[0] -= ms; if (c[2] !== undefined) c[2] -= ms; }
+  all.audio = all.audio.filter(([t]) => t > 0);
+  app.session.poses = shift(app.session.poses);
+}
+
+// The script knows best where the robot is; the wheel speeds only fill the time in between.
+function correctPose() {
+  const s = app.session;
+  let pose = null;
+  while (s.poses.length && s.poses[0][0] <= app.t) pose = s.poses.shift()[1];
+  if (!pose) return;
+  const [x, y, angle] = pose, p = app.pose;
+  if (Math.hypot(p.x + y, p.y - x) > 60) p.trail = [];   // carried to another place
+  Object.assign(p, { x: -y, y: x, theta: angle + Math.PI / 2 });
+}
+
+function buildLivePanel(script) {
+  const groups = $("live-inputs");
+  groups.innerHTML = "";
+  script.inputs.forEach(([title, inputs], i) => {
+    const d = document.createElement("details"), h = document.createElement("summary"), row = document.createElement("div");
+    d.open = i < 3;
+    h.textContent = title;
+    row.className = "row";
+    for (const [name, label] of inputs) {
+      const b = document.createElement("button");
+      b.dataset.input = name;
+      b.textContent = label;
+      b.onclick = () => {
+        audioCtx();
+        if (!app.session) return;
+        app.session.pending.push(name);
+        if (!app.playing) play();
+      };
+      row.appendChild(b);
+    }
+    d.append(h, row);
+    groups.appendChild(d);
+  });
+  $("live-meters").innerHTML = $("live-log").innerHTML = "";
+}
+
+function updateLivePanel() {
+  const { active = [], colors = {}, meters = {}, log = [] } = app.session.state;
+  for (const b of $("live-inputs").querySelectorAll("button")) {
+    b.classList.toggle("on", active.includes(b.dataset.input));
+    b.style.background = colors[b.dataset.input] || "";
+    b.style.color = colors[b.dataset.input] ? "#000" : "";
+  }
+  $("live-meters").replaceChildren(...Object.entries(meters).map(([name, value]) => {
+    const el = document.createElement("label"), m = document.createElement("meter");
+    m.value = value;
+    el.append(name, m);
+    return el;
+  }));
+  const text = JSON.stringify(log);
+  if ($("live-log").dataset.shown === text) return;
+  $("live-log").dataset.shown = text;
+  $("live-log").replaceChildren(...log.slice().reverse().map(([, kind, what]) => {
+    const li = document.createElement("li"), k = document.createElement("b");
+    k.textContent = kind;
+    li.append(k, " " + what);
+    return li;
+  }));
 }
 
 // ---------- Inputs of a sequence ----------
@@ -193,7 +363,8 @@ async function sendInput(name) {
 let shownInput = null;
 function updateInputs() {
   const tl = app.timeline;
-  $("inputs").hidden = !tl || !tl.inputs.length;
+  $("inputs").classList.toggle("live", !!app.session);
+  $("inputs").hidden = !tl || !(app.session || tl.inputs.length);
   const input = currentInput() || null;
   if (input !== shownInput) {
     shownInput = input;
@@ -206,7 +377,8 @@ function updateInputs() {
     }
   }
   for (const b of $("input-buttons").children) b.disabled = app.busy;
-  $("inputs-hint").textContent = input ? `Cozmo wartet noch ${Math.ceil((input[1] - app.t) / 1000)} s auf dich` : "";
+  $("inputs-hint").textContent = input ? `Cozmo wartet noch ${Math.ceil((input[1] - app.t) / 1000)} s auf dich`
+    : app.session ? app.session.state.status || "" : "";
 }
 
 function currentPosture() {
@@ -226,7 +398,7 @@ function frameAt(t) {
 
 function applyFrame(f) {
   const [face, head, lift, lights, lw, rw] = f;
-  app.live.face = app.timeline.faces[face];
+  app.live.face = typeof face === "number" ? app.timeline.faces[face] : face;
   app.live.head = head;
   app.live.lift = lift;
   app.live.lights = lights;
@@ -235,7 +407,7 @@ function applyFrame(f) {
 
 function play() {
   if (!app.timeline) return;
-  if (app.t >= app.timeline.duration_ms) app.t = 0;
+  if (!app.session && app.t >= app.timeline.duration_ms) app.t = 0;
   app.playing = true;
   $("play").textContent = "⏸";
   scheduleAudio();
@@ -298,27 +470,42 @@ function scheduleAudio() {
   stopAudio();
   const tl = app.timeline;
   if (!tl || !$("sound").checked || !tl.audio.length) return;
+  for (const cue of tl.audio) playCue(cue);
+}
+
+// cue: [start in ms, URL, end in ms if something cuts the sound off]
+function playCue(cue) {
+  if (!$("sound").checked) return;
   const session = app.audio.session;
   const rate = parseFloat($("rate").value);
   const ctx = audioCtx();
-  for (const [cueT, url] of tl.audio) {
-    loadBuffer(url).then((buffer) => {
-      if (!buffer || session !== app.audio.session || !app.playing) return;
-      const now = app.t;  // timeline time when the buffer is ready
-      const src = ctx.createBufferSource();
-      src.buffer = buffer;
-      src.playbackRate.value = rate;
-      src.connect(ctx.destination);
-      if (cueT >= now) {
-        src.start(ctx.currentTime + (cueT - now) / 1000 / rate);
-      } else if ((now - cueT) / 1000 < buffer.duration) {
-        src.start(0, (now - cueT) / 1000);
-      } else {
-        return;
-      }
-      app.audio.sources.push(src);
-    });
-  }
+  loadBuffer(cue[1]).then((buffer) => {
+    if (!buffer || session !== app.audio.session || !app.playing) return;
+    const [start, , end] = cue, now = app.t;  // timeline time when the buffer is ready
+    if (end !== undefined && end <= Math.max(start, now)) return;
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.playbackRate.value = rate;
+    src.connect(ctx.destination);
+    if (start >= now) {
+      src.start(ctx.currentTime + (start - now) / 1000 / rate);
+    } else if ((now - start) / 1000 < buffer.duration) {
+      src.start(0, (now - start) / 1000);
+    } else {
+      return;
+    }
+    if (end !== undefined) src.stop(ctx.currentTime + (end - now) / 1000 / rate);
+    cue.source = src;
+    src.onended = () => { app.audio.sources = app.audio.sources.filter((x) => x !== src); };
+    app.audio.sources.push(src);
+  });
+}
+
+function endCue(cue, end) {
+  cue[2] = end;
+  if (!cue.source) return;
+  const rate = parseFloat($("rate").value);
+  try { cue.source.stop(audioCtx().currentTime + Math.max(0, end - app.t) / 1000 / rate); } catch (e) { /* over */ }
 }
 
 // ---------- Drawing ----------
@@ -508,6 +695,12 @@ function drawFloor() {
   for (let y = Math.floor(y0 / g) * g; y < y0 + H / s; y += g) {
     const [, sy] = toScreen(0, y); ctx.beginPath(); ctx.moveTo(0, sy); ctx.lineTo(W, sy); ctx.stroke();
   }
+  const table = app.session && app.session.state.table;
+  if (table) {
+    const [tx, ty] = toScreen(-table[1] / 2, table[0] / 2);
+    ctx.fillStyle = "rgba(255,190,120,0.07)"; ctx.fillRect(tx, ty, table[1] * s, table[0] * s);
+    ctx.strokeStyle = "#a9793f"; ctx.lineWidth = 3; ctx.strokeRect(tx, ty, table[1] * s, table[0] * s);
+  }
   // Origin marker.
   const [ox, oy] = toScreen(0, 0);
   ctx.strokeStyle = "#3a3e48"; ctx.beginPath(); ctx.arc(ox, oy, 6, 0, 2 * Math.PI); ctx.stroke();
@@ -581,7 +774,10 @@ function updateReadout() {
   if (lr.children.length !== 5) lr.innerHTML = "<i></i><i></i><i></i><i></i><i></i>";
   app.live.lights.forEach((col, i) => { lr.children[i].style.background = col && col !== "#000000" ? col : ""; });
   const tl = app.timeline;
-  $("time").textContent = `${(app.t / 1000).toFixed(2)} / ${tl ? (tl.duration_ms / 1000).toFixed(2) : "0.00"} s`;
+  if (app.session) {
+    const s = Math.floor((app.session.past + app.t) / 1000);
+    $("time").textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")} min`;
+  } else $("time").textContent = `${(app.t / 1000).toFixed(2)} / ${tl ? (tl.duration_ms / 1000).toFixed(2) : "0.00"} s`;
   if (tl && document.activeElement !== $("scrub")) $("scrub").value = app.t;
   const cap = currentCaption();
   $("caption").innerHTML = cap ? "<span></span>" : "";
@@ -624,6 +820,14 @@ function tick(now) {
   lastPerf = now;
   if (app.busy) {
     // Hold still until the timeline with the input is there.
+  } else if (app.playing && app.session) {
+    const step = Math.min(dt * parseFloat($("rate").value), app.timeline.duration_ms - app.t);
+    app.t += step;
+    const f = frameAt(app.t);
+    if (f) applyFrame(f);
+    integratePose(step);
+    correctPose();
+    pumpLive();
   } else if (app.playing && app.timeline) {
     const rate = parseFloat($("rate").value);
     app.t += dt * rate;
@@ -688,8 +892,8 @@ function setupControls() {
   $("play").onclick = () => { audioCtx(); app.playing ? pause() : play(); };
   $("replay").onclick = () => {
     audioCtx();
-    // A sequence with inputs starts over without them.
-    if (app.timeline && app.timeline.inputs.length) select(app.selected.kind, app.selected.id);
+    // A live script or a sequence with inputs starts over without them.
+    if (app.session || app.timeline && app.timeline.inputs.length) select(app.selected.kind, app.selected.id);
     else { seek(0); play(); }
   };
   $("scrub").oninput = () => seek(parseFloat($("scrub").value));
@@ -732,14 +936,14 @@ async function init() {
     app.catalog = await getJSON("/api/catalog");
     const n = app.catalog;
     $("status").textContent = `${n.clips.length} Animationen · ${n.groups.length} Gruppen · ` +
-      `${n.expressions.length + 1} Gesichter · ${n.sequences.length} Sequenzen · Ton ${n.audio ? "an" : "nicht verfügbar"}`;
+      `${n.expressions.length + 1} Gesichter · ${n.sequences.length} Sequenzen · ${n.live.length} Live · Ton ${n.audio ? "an" : "nicht verfügbar"}`;
     if (!n.audio) $("sound").disabled = true;
     const neutral = decodeTimeline(await getJSON("/api/expression/Neutral"));
     app.idleFace = neutral.faces[neutral.frames[neutral.frames.length - 1][0]];
     renderList();
-    const m = location.hash.match(/^#(clip|group|expression|sequence)\/(.+)$/);
+    const m = location.hash.match(/^#(live|clip|group|expression|sequence)\/(.+)$/);
     if (m) {
-      const tab = { clip: "clips", group: "groups", expression: "expressions", sequence: "sequences" }[m[1]];
+      const tab = { live: "live", clip: "clips", group: "groups", expression: "expressions", sequence: "sequences" }[m[1]];
       document.querySelector(`#tabs button[data-tab=${tab}]`).click();
       select(m[1], decodeURIComponent(m[2]), false);
     }

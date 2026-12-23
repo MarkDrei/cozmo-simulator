@@ -93,7 +93,8 @@ class Timeline:
     # (time in ms, text) shown as captions, e.g. the step of a sequence or a played sound.
     cues: list[tuple[float, str]] = field(default_factory=list)
     # (time in ms, URL path) of the sounds.
-    audio: list[tuple[float, str]] = field(default_factory=list)
+    # In live mode, None stops the sounds that are playing.
+    audio: list[tuple[float, str | None]] = field(default_factory=list)
     # (start in ms, end in ms, {event: button label}) while the script waits for something to happen.
     inputs: list[tuple[float, float, dict[str, str]]] = field(default_factory=list)
     # (time in ms, posture) when somebody picks the robot up, turns it over, etc.
@@ -101,13 +102,21 @@ class Timeline:
 
     def add_face(self, im: Image.Image) -> int:
         # Even lines only: the robot shows 128x32 and draws it on every other display row.
-        packed = np.packbits(np.array(im.convert("1"), dtype=bool)[::2]).tobytes()
+        return self.add_packed_face(np.packbits(np.array(im.convert("1"), dtype=bool)[::2]).tobytes())
+
+    def add_packed_face(self, packed: bytes) -> int:
         idx = self.face_index.get(packed)
         if idx is None:
             idx = len(self.faces)
             self.faces.append(packed)
             self.face_index[packed] = idx
         return idx
+
+    def set_posture(self, posture: str) -> None:
+        """ From now on the robot is in one of the POSTURES. """
+        if posture not in POSTURES:
+            raise ValueError(f"Unknown posture '{posture}'.")
+        self.postures.append((self.duration_ms, posture))
 
     @property
     def duration_ms(self) -> float:
@@ -128,7 +137,7 @@ class Timeline:
         }
 
 
-def _hex(rgb: tuple[int, int, int]) -> str:
+def hex_color(rgb: tuple[int, int, int]) -> str:
     return "#{:02x}{:02x}{:02x}".format(*rgb)
 
 
@@ -145,6 +154,14 @@ class VoiceCue:
     head: float
     color: tuple[int, int, int]
     wave: bool = False
+    text: str = ""
+
+
+@dataclass
+class Speech:
+    """ Something to say that is not a recording: where to get the sound, and its loudness (0..1) per frame. """
+    url: str
+    level: np.ndarray
     text: str = ""
 
 
@@ -169,7 +186,7 @@ class SimRobot:
         self.timeline = Timeline(name)
         self.rng = random.Random(seed)
         self._sound_lookup = sound_lookup
-        self._voices = voices
+        self.voices = voices
         self._events = sorted(events)
         self._clip_lookup = clip_lookup
         self._group_lookup = group_lookup
@@ -242,8 +259,7 @@ class SimRobot:
         if color is None:
             self.lights = OFF
         else:
-            hex_color = color if isinstance(color, str) else _hex(color)
-            self.lights = (hex_color,) * 5
+            self.lights = (color if isinstance(color, str) else hex_color(color),) * 5
 
     def show_expression(self, name: str, duration: float = 1.0, transition: float = 0.3) -> None:
         """ Blend the face into a facial expression (see pycozmo.expressions) and hold it. """
@@ -280,7 +296,7 @@ class SimRobot:
             self._face_idx = self.timeline.add_face(state.face)
             self.head = state.head_angle_deg
             self.lift = state.lift_height_mm
-            self.lights = tuple(_hex(c) for c in state.backpack)
+            self.lights = tuple(hex_color(c) for c in state.backpack)
             self._emit(body_motion_to_wheels(*state.body_motion) if state.body_motion else (0.0, 0.0))
         # Keep the last procedural face so following commands blend from it.
         procedural = [kf for kf in clip.keyframes if isinstance(kf, anim_encoder.AnimProceduralFace)]
@@ -294,24 +310,30 @@ class SimRobot:
 
     # --- Voice ---
 
-    def play_voice(self, name: str) -> float:
+    def play_voice(self, name: str | Speech) -> float:
         """
         Start a voice recording (or a random numbered variant, see Voices.choose()) without moving, and return its
         length in seconds. The script goes on at once.
         """
         return len(self._start_voice(name)) / FPS
 
-    def _start_voice(self, name: str) -> np.ndarray:
-        if self._voices is None:
+    def _start_voice(self, name: str | Speech) -> np.ndarray:
+        if isinstance(name, Speech):
+            self.timeline.audio.append((self.time_ms, name.url))
+            if name.text:
+                self.caption(name.text)
+            return name.level
+        if self.voices is None:
             raise ValueError("Voice recordings not available.")
-        vid = self._voices.choose(name, self.rng)
+        vid = self.voices.choose(name, self.rng)
         self.timeline.audio.append((self.time_ms, f"/api/voice/{quote(vid)}.wav"))
-        if vid in self._voices.texts:
-            self.caption(self._voices.texts[vid])
-        return self._voices.level(vid)
+        if vid in self.voices.texts:
+            self.caption(self.voices.texts[vid])
+        return self.voices.level(vid)
 
-    def say(self, name: str, face: str = "Neutral", head: float = 15.0, color: tuple[int, int, int] = (0, 255, 0),
-            wave: bool = False, cues: Sequence[VoiceCue] | None = None) -> None:
+    def say(self, name: str | Speech, face: str = "Neutral", head: float = 15.0,
+            color: tuple[int, int, int] = (0, 255, 0), wave: bool = False,
+            cues: Sequence[VoiceCue] | None = None) -> None:
         """
         Speak a voice recording: the eyes, the head (degrees) and the lights move with the voice. wave raises the
         lift briefly. cues change expression, head, color and wave during the recording.
@@ -337,7 +359,7 @@ class SimRobot:
                     eye.scale_y *= 0.12 if blink <= i < blink + 4 else 0.92 + 0.16 * lv
                 self._face_idx = self.timeline.add_face(render_face(np.array(shown.params)))
                 red, green, blue = cue.color
-                color_now = _hex((int(red * lv), int(green * lv), int(blue * lv)))
+                color_now = hex_color((int(red * lv), int(green * lv), int(blue * lv)))
                 self.lights = ("#000000", color_now, color_now, color_now, "#000000")
                 if i >= blink + 4:
                     blink = i + self.rng.randrange(60, 130)
@@ -362,9 +384,7 @@ class SimRobot:
 
     def set_posture(self, posture: str) -> None:
         """ What somebody does with the robot, for the side view: see POSTURES. """
-        if posture not in POSTURES:
-            raise ValueError(f"Unknown posture '{posture}'.")
-        self.timeline.postures.append((self.time_ms, posture))
+        self.timeline.set_posture(posture)
 
     def wait_for(self, options: dict[str, str], seconds: float) -> str | None:
         """
